@@ -84,6 +84,9 @@ async function cliFixture(t) {
     npm_config_globalconfig: globalconfig,
     npm_config_cache: join(root, 'npm-cache'),
     npm_config_ignore_scripts: 'true',
+    // Keep the small tarball install and rollback from starting a worker per CPU.
+    PNPM_MAX_WORKERS: '1',
+    NODE_COMPILE_CACHE: join(lifecycle, 'node-compile-cache'),
     PNPM_CONFIG_IGNORE_SCRIPTS: 'true',
     PNPM_CONFIG_UPDATE_NOTIFIER: 'false',
     PNPM_CONFIG_USERCONFIG: userconfig,

@@ -55,7 +55,7 @@ const copy = {
     viewOptions: '视图选项', showArchived: '全部对话（显示已归档）', flat: '单列表',
     preview: '预览版说明', continue: '继续', keySetup: '开始使用',
     settings: '设置', accountMenu: '账号菜单', general: '通用设置', settingsClose: '关闭', languageLabel: '中文', htmlLanguage: 'zh-CN',
-    plugins: '插件', openDetail: title => `查看 ${title}`,
+    plugins: '插件', globalPanels: '全局面板',
     packageDescription: '管理原生归档，支持搜索、筛选、取消归档与明确确认的永久删除。',
     turnNavigation: '轮次导航', jumpTurn: turn => `跳转到第 ${turn} 轮`,
   },
@@ -81,7 +81,7 @@ const copy = {
     viewOptions: 'View options', showArchived: 'All conversations (show archived)', flat: 'In one list',
     preview: 'Preview Notice', continue: 'Continue', keySetup: 'Get started',
     settings: 'Settings', accountMenu: 'Account menu', general: 'General', settingsClose: 'Close', languageLabel: 'English', htmlLanguage: 'en',
-    plugins: 'Plugins', openDetail: title => `View ${title}`,
+    plugins: 'Plugins', globalPanels: 'Global panels',
     packageDescription: 'Manage native archives with search, filters, unarchive, and explicit permanent deletion.',
     turnNavigation: 'Turn navigation', jumpTurn: turn => `Jump to turn ${turn}`,
   },
@@ -534,6 +534,9 @@ async function eventually(assertion, description, timeout = 15000) {
   throw new Error(`${description}: ${redact(last?.message ?? last)}`, { cause: last });
 }
 async function openNativeHistory(page, item, report) {
+  // DSH 0.4 hides the turn rail when the main conversation gutter is under 74px.
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 1920, height: viewport.height });
   await page.locator(`[data-row-key="session:${item.id}"]`).getByText(item.title, { exact: true }).click();
   const conversation = page.locator(`[data-conversation-content][data-conversation-session="${item.id}"]`).first();
   const navigation = conversation.getByRole('navigation', { name: ui.turnNavigation, exact: true });
@@ -541,6 +544,7 @@ async function openNativeHistory(page, item, report) {
   for (const turn of [1, 2]) await button(navigation, ui.jumpTurn(turn)).waitFor({ state: 'visible' });
   await page.locator(`[data-sidebar-right-session="${item.id}"][data-sidebar-right-panel]`).waitFor({ state: 'attached' });
   await conversation.locator('[contenteditable="true"],textarea').first().waitFor({ state: 'visible' });
+  await page.setViewportSize(viewport);
   report.historyReadiness ??= [];
   report.historyReadiness.push({ sessionId: item.id, loadedTurns: [1, 2], nativeSidebar: true });
 }
@@ -1229,7 +1233,8 @@ async function runGui(page, paths, report, beforePhysical, preservation) {
   for (const target of [requestedLanguage, requestedLanguage === 'zh' ? 'en' : 'zh']) {
     if (language !== target) await switchLanguage(page, target, report);
     await button(page, ui.plugins).click();
-    await button(page, ui.openDetail(ui.panel)).click();
+    const entry = page.locator('[data-plugin-package="@takboo/dsh-session-bin"]');
+    await button(entry, ui.panel).click();
     const detail = page.locator('[data-plugin-detail="@takboo/dsh-session-bin"]');
     await detail.getByRole('heading', { name: ui.panel, level: 3, exact: true }).waitFor({ state: 'visible' });
     const description = detail.getByRole('paragraph').filter({ hasText: ui.packageDescription });
