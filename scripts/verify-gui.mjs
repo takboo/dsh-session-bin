@@ -1288,8 +1288,8 @@ async function main() {
   await access(join(frontend, 'dist', 'index.html'));
   const browserSelection = await discoverBrowserExecutable({ fallbackExecutable: chromium.executablePath() });
   const executable = browserSelection.path;
-  // Linux singleton sockets must fit sockaddr_un even in long CI workspaces.
-  const browserTmp = process.platform === 'linux' ? await mkdtemp('/tmp/dsh-gui-') : paths.tmp;
+  // Chromium singleton sockets on Linux and macOS must fit sockaddr_un even in long CI workspaces.
+  const browserTmp = process.platform === 'win32' ? paths.tmp : await mkdtemp('/tmp/dsh-gui-');
   const browserEnvironment = { ...environment, TMPDIR: browserTmp, TMP: browserTmp, TEMP: browserTmp };
   const browserConsole = [];
   const pageErrors = [];
@@ -1338,8 +1338,9 @@ async function main() {
     const profile = JSON.parse(await readFile(profilePath, 'utf8'));
     assert(profile.dsh.profile.bundles.includes('@takboo/dsh-session-bin'), 'CLI installation must register the Bin bundle');
     report.checks.push('Public dsh plugin installs and activates the packed bundle in a new Web profile');
-    // Let Chromium initialize its fresh profile while the Web host starts.
-    // The first Gateway handshake runs under DSH's native 3s warning deadline.
+    const host = await startHost(cli, environment, paths.primary, 'host.log');
+    report.hostLaunches.push({ stage: 'installed-host', cli, shutdownDelivery: host.shutdownDelivery });
+    report.url = host.cleanUrl;
     browserContext = await chromium.launchPersistentContext(paths.browser, {
       executablePath: executable, headless: true, locale: browserLocale, viewport: { width: 1440, height: 900 },
       colorScheme: 'light', reducedMotion: 'reduce', env: browserEnvironment,
@@ -1351,9 +1352,6 @@ async function main() {
     observePage(page, report, 'installed');
     stallControlOnFirstSocket(page, report);
     const historyDelayCount = await delayNativeHistory(page, { sessionId: 'gui-native-only' });
-    const host = await startHost(cli, environment, paths.primary, 'host.log');
-    report.hostLaunches.push({ stage: 'installed-host', cli, shutdownDelivery: host.shutdownDelivery });
-    report.url = host.cleanUrl;
     await page.goto(host.authenticatedUrl, { waitUntil: 'domcontentloaded' });
     await page.waitForURL(url => !url.searchParams.has('token'));
     assert.equal(new URL(page.url()).origin, new URL(host.cleanUrl).origin);
