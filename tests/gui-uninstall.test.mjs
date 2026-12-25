@@ -6,7 +6,6 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCommand } from '../scripts/verify-gui.mjs';
 import { runObservedCli } from './helpers/gui-cli-worker.mjs';
-import { targetManifest } from '../scripts/compatibility/proposal.mjs';
 import { configuredPackageManager } from '../scripts/package-manager.mjs';
 
 const require = createRequire(import.meta.url);
@@ -55,10 +54,7 @@ const manifest = JSON.parse(await readFile(join(workspace, 'package.json'), 'utf
 const sdk = require('@deepseek-ai/dsh/package.json').version;
 
 async function cliFixture(t) {
-  if (manifest.engines.dsh !== sdk) {
-    assert.equal(manifest.engines.dsh, '0.2.2-rc.3');
-    assert.equal(sdk, '0.4.0-alpha.1');
-  }
+  assert.equal(manifest.engines.dsh, sdk);
   const lifecycle = join(workspace, '.local', 'lifecycle');
   await mkdir(lifecycle, { recursive: true, mode: 0o700 });
   const root = await mkdtemp(join(lifecycle, 'gui-uninstall-'));
@@ -109,35 +105,45 @@ async function cliFixture(t) {
   return { root, home, cwd, env, packAndAdd };
 }
 
-// The compatibility workspace already declares the target engine. Only the
-// pending proposal has a second, incompatible package to exercise.
-if (manifest.engines.dsh !== sdk) {
-  test('public CLI refuses the unmodified package with the pending engine', { timeout: 30000 }, async t => {
-    const { packAndAdd } = await cliFixture(t);
-    const rejected = await packAndAdd(workspace);
-    assert(rejected.naturalClose, rejected.stderr);
-    assert.equal(rejected.exit.code, 1, rejected.stderr);
-    assert(rejected.stderr.includes(`incompatible with dsh ${sdk}`), rejected.stderr);
-    assert(rejected.stderr.includes(`"engines.dsh":"${manifest.engines.dsh}"`), rejected.stderr);
-  });
-}
+test('public CLI refuses a packed bundle with an incompatible engine', { timeout: 30000 }, async t => {
+  const { root, home, env, packAndAdd } = await cliFixture(t);
+  const incompatible = '0.2.2-rc.3';
+  assert.notEqual(sdk, incompatible);
+  const fixture = join(root, 'incompatible');
+  await mkdir(fixture);
+  for (const file of [...manifest.files, 'README.md']) {
+    await cp(join(workspace, file), join(fixture, file), { recursive: true });
+  }
+  const negative = structuredClone(manifest);
+  negative.engines.dsh = incompatible;
+  assert.deepEqual(negative, { ...manifest, engines: { ...manifest.engines, dsh: incompatible } });
+  await writeFile(join(fixture, 'package.json'), JSON.stringify(negative));
+
+  // Tarball refusal runs pnpm add and rollback. Resolve the Web profile's
+  // dependency graph before timing the CLI, without touching its fresh profile.
+  const warmup = join(root, 'dependencies');
+  await mkdir(warmup);
+  await writeFile(join(warmup, 'package.json'), JSON.stringify({ private: true, dependencies: manifest.dependencies }));
+  await writeFile(join(warmup, 'pnpm-workspace.yaml'), 'packages: [.]\nnodeLinker: hoisted\nautoInstallPeers: false\n');
+  const install = await configuredPackageManager(['install', '--ignore-scripts', '--prefer-offline',
+    `--store-dir=${store}`, `--cache-dir=${cache}`]);
+  await runCommand(install.file, install.args, { cwd: warmup, env }, 'Resolving Web dependencies');
+
+  const rejected = await packAndAdd(fixture);
+  const diagnostics = JSON.stringify(rejected);
+  assert.equal(rejected.naturalClose, true, diagnostics);
+  assert.equal(rejected.exit.code, 1, diagnostics);
+  assert.equal(rejected.close.code, 1, diagnostics);
+  assert(rejected.stderr.includes(`incompatible with dsh ${sdk}`), diagnostics);
+  assert(rejected.stderr.includes(`"engines.dsh":"${incompatible}"`), diagnostics);
+  const profile = JSON.parse(await readFile(join(home, 'profiles', 'web', 'package.json'), 'utf8'));
+  assert(!profile.dependencies?.[manifest.name]);
+  assert(!profile.dsh.profile.bundles.includes(manifest.name));
+});
 
 test('public CLI add/remove fully exits in an isolated Web profile', { timeout: 30000 }, async t => {
-  const { root, home, cwd, env, packAndAdd } = await cliFixture(t);
-  let packageRoot = workspace;
-  if (manifest.engines.dsh !== sdk) {
-    // Exercise the target proposal in isolation while the published engine is pending.
-    // Only the engine may differ from the tree being tested.
-    const candidate = targetManifest(manifest, sdk);
-    assert.deepEqual(candidate, { ...manifest, engines: { ...manifest.engines, dsh: sdk } });
-    packageRoot = join(root, 'candidate');
-    await mkdir(packageRoot);
-    for (const file of [...manifest.files, 'README.md']) {
-      await cp(join(workspace, file), join(packageRoot, file), { recursive: true });
-    }
-    await writeFile(join(packageRoot, 'package.json'), JSON.stringify(candidate));
-  }
-  const add = await packAndAdd(packageRoot);
+  const { home, cwd, env, packAndAdd } = await cliFixture(t);
+  const add = await packAndAdd(workspace);
   assertCommandClosed(add, 'public plugin add');
   const profilePath = join(home, 'profiles', 'web', 'package.json');
   const installed = JSON.parse(await readFile(profilePath, 'utf8'));

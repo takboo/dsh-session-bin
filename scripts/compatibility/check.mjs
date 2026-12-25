@@ -86,7 +86,13 @@ try {
   report.target = process.env.DSH_TARGET_JSON ? JSON.parse(process.env.DSH_TARGET_JSON)
     : (await discover({ manual: version(report.version), local: true }))[0];
   report.version = version(report.target.version);
-  assert(compareVersions(report.version, baseline.engines.dsh) > 0, 'Automatic updates must advance the baseline');
+  const currentProbe = process.env.GITHUB_EVENT_NAME === 'pull_request' || process.argv.includes('--current-baseline');
+  if (currentProbe) {
+    assert.equal(report.version, baseline.engines.dsh);
+    report.limits.push('Same-SDK recovery rehearsal only. Cross-version upgrades remain unverified.');
+  } else {
+    assert(compareVersions(report.version, baseline.engines.dsh) > 0, 'Automatic updates must advance the baseline');
+  }
   if (!report.target.npm?.integrity) throw new FetchError('Target npm publication is incomplete; wait for matching package metadata.');
   const targetMetadata = await request(`https://registry.npmjs.org/@deepseek-ai%2Fdsh/${report.version}`);
   assert.equal(targetMetadata.dist.integrity, report.target.npm.integrity, 'Target identity changed during discovery');
@@ -109,7 +115,7 @@ try {
   await pnpm('baseline-build', ['run', 'build']);
   const upgradeManifest = join(scratch, 'upgrade.json');
   await command('upgrade-seed', process.execPath, ['scripts/compatibility/upgrade-worker.mjs', 'seed', upgradeManifest]);
-  const manifest = targetManifest(baseline, report.version);
+  const manifest = currentProbe ? baseline : targetManifest(baseline, report.version);
   await writeFile(join(workspace, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   const policies = await readFile(join(workspace, 'pnpm-workspace.yaml'), 'utf8');
   await writeFile(join(workspace, 'pnpm-workspace.yaml'), policies.replaceAll(`@${baseline.engines.dsh}`, `@${report.version}`));
@@ -129,7 +135,7 @@ try {
   await pnpm('normal-loader-refusal', ['run', 'verify:package']);
   if (!process.argv.includes('--no-gui')) await attempt(() => pnpm('normal-gui-refusal', ['run', 'verify:gui']));
   await collectReports('normal');
-  report.audit = await candidateOverlay({ workspace, baseline, targetVersion: report.version, output });
+  report.audit = await candidateOverlay({ workspace, targetVersion: report.version, output });
   await save();
   await pnpm('candidate-build', ['run', 'build']);
   await attempt(() => pnpm('candidate-platform', ['run', 'verify:platform']));

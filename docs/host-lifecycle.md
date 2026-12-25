@@ -2,6 +2,8 @@
 
 本文说明归档型回收站的 Host 操作协议、持久化规则和并发边界。对应传输与界面见[客户端接口](client-interface.md)，运行证据见[Host 验证](verification/host-lifecycle.md)和[客户端验证](verification/client-interface.md)；实现状态集中在 [README](../README.md)。
 
+开发版声明 DSH `0.4.0-alpha.1`。生产删除准入仍锁定旧版本，无法同时满足 0.4 实现指纹，所有生产删除均禁用。`side` 和 `rewind` 仅支持身份识别和归档操作，删除资格待维护者确认，继续拒绝准备与执行。
+
 ## 原生归档公共接口
 
 生产 `ctx.sessionBin` 以原生 `archivedSessionIds` 为成员来源，包含插件安装前或其他原生界面建立的归档。读取公开 Workspace domain 已提交 global 快照并使用 `workspaceDomainState` 校验：锁定 SDK 的 `domain/changed` 先于 Registry 内存投影更新，不能在该帧处理中依赖仍可能过期的 getter。插件不写原生 domain，所有归档变更仍通过 Registry 的公开方法完成。插件不提供新的 `bin` 入口；Archive、活动检查、停止确认和 Undo 由宿主原生交互负责。选定架构见 [ADR 0005](decisions/0005-native-archive-collection.md)。
@@ -43,11 +45,11 @@
 
 ## 真实冷 JSONL 单项删除 Adapter
 
-`NativeRetirementOwner` 自行拥有被明确 adoption 的会话记录删除生命周期。插件 `0.3.2` 绑定 DSH `0.2.2-rc.3` 与 Cordis `4.1.0`，使用两类独立验收运行时：独立 Node `24.18.1` / libuv `1.52.1` 对应 Windows x64、macOS ARM64/Intel、Linux ARM64/x64；Electron `44.7.0` / Node `24.21.0` / libuv `1.52.1` 仅对应 macOS ARM64/APFS 桌面组合。两者均限单 Host，以及独立验证通过的 JSONL raw/zstd、已知 Workspace/JSON domain、已启用 SQLite 查询与投影 cache 组合；确认没有相应 optional provider 的最小组合也可使用。未验收的平台/架构（包括 Windows ARM64）不因 Adapter 存在或 Host 配置 true 自动获得生产资格。正在初始化的 provider 会先等待，unknown/disabled/path 或实例漂移不伪称不存在。具体运行时由 `nativeRuntimeCandidate` 与独立的 `nativePlatformVerified` 表检查；普通 Node 24.21、其他 Electron 版本或桌面架构不因候选存在而获得资格。[rc.2 运行证据](verification/dsh-0.2.2-rc2.md)记录 ASAR、SQLite、raw/zstd 及进程中断的实际结果。SDK 所有参与包版本与源码 SHA-256 固定于 `native-retirement-sdk`；变更组合需独立验收。支持的是会话日志和声明的会话元数据/派生索引，共享附件、外部工具副本和独立 fork 保留，不做全局 GC 或安全擦除。
+`NativeRetirementOwner` 自行拥有被明确 adoption 的会话记录删除生命周期。历史发布版插件 `0.3.2` 绑定 DSH `0.2.2-rc.3` 与 Cordis `4.1.0`，使用两类独立验收运行时：独立 Node `24.18.1` / libuv `1.52.1` 对应 Windows x64、macOS ARM64/Intel、Linux ARM64/x64；Electron `44.7.0` / Node `24.21.0` / libuv `1.52.1` 仅对应 macOS ARM64/APFS 桌面组合。两者均限单 Host，以及独立验证通过的 JSONL raw/zstd、已知 Workspace/JSON domain、已启用 SQLite 查询与投影 cache 组合；确认没有相应 optional provider 的最小组合也可使用。未验收的平台/架构（包括 Windows ARM64）不因 Adapter 存在或 Host 配置 true 自动获得生产资格。正在初始化的 provider 会先等待，unknown/disabled/path 或实例漂移不伪称不存在。具体运行时由 `nativeRuntimeCandidate` 与独立的 `nativePlatformVerified` 表检查；普通 Node 24.21、其他 Electron 版本或桌面架构不因候选存在而获得资格。[rc.2 运行证据](verification/dsh-0.2.2-rc2.md)记录 ASAR、SQLite、raw/zstd 及进程中断的实际结果。SDK 所有参与包版本与源码 SHA-256 固定于 `native-retirement-sdk`；变更组合需独立验收。支持的是会话日志和声明的会话元数据/派生索引，共享附件、外部工具副本和独立 fork 保留，不做全局 GC 或安全擦除。
 
 可选元数据服务可能在 owner domain/journal 的异步初始化期间就绪；启动先复核已知 pending provider，再在安装保护的同一同步阶段重新捕获当前服务组成。最终快照必须通过相同的类型、配置及实例校验；运行中再发生身份或配置漂移仍拒绝删除，不沿用启动前的缺席快照。
 
-当前运行时准入与持久化协议身份分离：`native-retirement-sdk` 核对实际 `0.2.2-rc.3` 宿主及参与包；schema 1 的资源 fingerprint、`hostVersion: 0.2.0-rc.2`、queryProvider 字符串保留为历史协议标识，维持既有 binding、grant、冻结清单和回执。它们不表示当前宿主版本，也不接受未知 SDK。升级需完整关闭旧宿主后重开；协议兼容依据、跨版本运行证据与边界见 [ADR 0011](decisions/0011-runtime-and-durable-retirement-identity.md) 和[新版兼容性验证](verification/dsh-0.2.2-rc2.md)。
+运行时准入与持久化协议身份分离：`native-retirement-sdk` 分别核对生产宿主版本及参与包指纹；schema 1 的资源 fingerprint、`hostVersion: 0.2.0-rc.2`、queryProvider 字符串保留为历史协议标识，维持既有 binding、grant、冻结清单和回执。它们不表示当前宿主版本，也不接受未知 SDK。升级需完整关闭旧宿主后重开；协议兼容依据、跨版本运行证据与边界见 [ADR 0011](decisions/0011-runtime-and-durable-retirement-identity.md) 和[新版兼容性验证](verification/dsh-0.2.2-rc2.md)。
 
 显式删除准备先在目标准入围栏内释放 API Session 自己激活的空闲 Agent：仅使用在匹配 `resumeObserved/claim/createAgent` 调用内取得的原始 `AgentHandle.dispose`，复核原生归档、活动提供方、真实 idle phase（不包含 maintenance）和空 inbox；不通过裸 Agent 或未识别的生命周期强行卸载。等待日志句柄关闭、目标已跟踪 history follower 结束和 cache 写入排空后，重新发布持久化冷摘要，取消删除仍保留标题、归档和日志。没有明确 disposal capability 的安装前/其他所有者生命周期继续拒绝。该释放只发生于显式准备及执行复核，不在启动、列举或归档观察时自动发生。
 

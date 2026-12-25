@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
-export async function candidateOverlay({ workspace, baseline, targetVersion, output }) {
+export async function candidateOverlay({ workspace, targetVersion, output }) {
   const path = join(workspace, 'src/host/native-retirement-sdk.ts');
   let source = await readFile(path, 'utf8');
   const sourcesMatch = /export const nativeRetirementSdkSources = (\{[\s\S]*?\n\}) as const;/.exec(source);
@@ -45,7 +45,10 @@ export async function candidateOverlay({ workspace, baseline, targetVersion, out
   }
   source = source.replace(sourcesMatch[1], JSON.stringify(inventory, null, 2));
   source = source.replaceAll(`'${pinnedSdk}'`, `'${targetVersion}'`);
-  source = source.replace(`const productionSdkVersion = '${baseline.engines.dsh}'`, `const productionSdkVersion = '${targetVersion}'`);
+  // Production qualification can lag the engine. Change only the scratch copy.
+  const productionPin = /^const productionSdkVersion = '[^']+';$/m;
+  assert(productionPin.test(source), 'Unknown production SDK pin');
+  source = source.replace(productionPin, `const productionSdkVersion = '${targetVersion}';`);
   await writeFile(path, source);
   const jsonlPath = join(workspace, 'src/host/native-jsonl-files.ts');
   const jsonl = await readFile(jsonlPath, 'utf8');

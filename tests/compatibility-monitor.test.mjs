@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { digest, selectTargets, marker, aggregate, compareVersions, previousReports, subprocessStatus, isWorkspaceInput } from '../scripts/compatibility/common.mjs';
-import { combineTargets, parseDesktopFeed } from '../scripts/compatibility/discover.mjs';
+import { combineTargets, discover, parseDesktopFeed } from '../scripts/compatibility/discover.mjs';
 import { targetManifest, validateProposal } from '../scripts/compatibility/proposal.mjs';
 import { issueBody } from '../scripts/compatibility/report.mjs';
 const baseline = '0.2.1-rc.3';
@@ -149,4 +149,23 @@ test('proposal age exceptions accept only exact official SDK dependencies reacha
   assert.throws(() => validateProposal(extra, base, policies, v, sha));
   const unreachable = structuredClone(proposal); unreachable.files['pnpm-lock.yaml'] = lock.replace('"@deepseek-ai/cordis": 4.1.0', '"@deepseek-ai/cordis": 4.0.5');
   assert.throws(() => validateProposal(unreachable, base, policies, v, sha));
+});
+
+test('PR discovery runs the declared SDK even when the release channels point elsewhere', async t => {
+  const { engines } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const dist = { integrity: 'sha512-test', tarball: `https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-${engines.dsh}.tgz` };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.hostname === 'registry.npmjs.org') return Response.json({
+      'dist-tags': { latest: '0.2.2-rc.4', next: '9.0.0' },
+      versions: { [engines.dsh]: { dist } }, time: { [engines.dsh]: '2026-12-23T14:38:31Z' },
+    });
+    assert.equal(url.hostname, 'download.deepseek.com');
+    return new Response(`version: 0.2.3-alpha.1
+sha512: ${'a'.repeat(88)}
+path: https://download.deepseek.com/dsh-desk/bin/mac-arm64/older.zip`);
+  });
+  const targets = await discover({ local: true, pullRequest: true });
+  assert.deepEqual(targets.map(t => t.version), [engines.dsh]);
+  assert.equal(targets[0].runSdk, true);
+  assert.equal(targets[0].runDesktop, false);
 });
