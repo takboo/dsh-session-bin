@@ -8,6 +8,7 @@ import * as storageJson from '@deepseek-ai/dsh-storage-json';
 import * as storageDomain from '@deepseek-ai/dsh-storage-domain';
 import { buildSessionHeader, checkSessionLog, SessionId } from '@deepseek-ai/dsh-session';
 import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
+import PersistedSessionData from '@deepseek-ai/dsh-session-data-persisted';
 import { SessionStore } from '@deepseek-ai/dsh-session-store';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace';
@@ -40,7 +41,7 @@ export async function createScratch(prefix = 'lifecycle-') {
   return root;
 }
 
-export async function openFixture(root, { seed = false, plugin = true, observe = true, compression = 'none', legacy = true, permanentDeletion = true } = {}) {
+export async function openFixture(root, { seed = false, plugin = true, observe = true, compression = 'none', legacy = true, permanentDeletion = true, candidateSdk = false } = {}) {
   root = await realpath(resolve(root));
   const rel = relative(await realpath(join(workspaceRoot, '.local', 'lifecycle')), root);
   assert(rel && rel !== '..' && !rel.startsWith(`..${sep}`), 'fixtures must use isolated workspace data');
@@ -70,6 +71,7 @@ export async function openFixture(root, { seed = false, plugin = true, observe =
     await mount(storageDomain, { backend: 'json' });
     await mount(SessionStore);
     await mount(Jsonl, { root: join(root, 'logs'), compression });
+    await mount(PersistedSessionData);
     if (seed) {
       for (const [index, rawId] of ids.entries()) {
         const header = buildSessionHeader(SessionId(rawId), {
@@ -116,7 +118,7 @@ export async function openFixture(root, { seed = false, plugin = true, observe =
         bin = new binPlugin.SessionBinModule(new binPlugin.DomainBinStore(domain), new binPlugin.DshBinPort(owner), {
           retirement: { store: new binPlugin.DomainRetirementStore(retirementDomain) },
         });
-        off = owner.root.on('domain/changed', change => {
+        off = owner[Context.root].on('domain/changed', change => {
           if (observe && change.domain === 'workspace' && change.table === '' && change.operation === 'put') {
             void bin.observeArchives(change.value.archivedSessionIds).catch(() => {});
           }
@@ -124,7 +126,7 @@ export async function openFixture(root, { seed = false, plugin = true, observe =
         await bin.reconcile();
       } }, undefined);
     } else if (plugin) {
-      binFiber = await mount(sessionBinPlugin(root), { coordinationDirectory: join(root, 'coordination'), permanentDeletion });
+      binFiber = await mount(sessionBinPlugin(root, { candidateSdk }), { coordinationDirectory: join(root, 'coordination'), permanentDeletion });
       bin = ctx.get('sessionBin');
       assert(bin);
     }

@@ -196,11 +196,11 @@ export class NativeJsonlFiles {
   static async open(provider: unknown): Promise<NativeJsonlFiles | undefined> {
     if (!nativePlatformCandidate()) return;
     if (!(provider instanceof SessionPersistence) || provider.constructor.name !== 'JsonlSessionPersistence'
-      || provider.name !== 'session-persistence-jsonl' || SESSION_FORMAT_VERSION !== 4) return;
+      || provider.name !== 'sessionPersistence' || SESSION_FORMAT_VERSION !== 4) return;
     // The pinned SDK keeps the concrete class private. Verify its complete official npm
     // implementation instead of accepting a provider by a class-name match.
     if (createHash('sha256').update(Function.prototype.toString.call(nativeServiceInstance(provider).constructor)).digest('hex')
-      !== '3b266ac3f592216e5967eedce615630e07024c68637fe9f86ba152419805c3f7') return;
+      !== 'f4fb9af62aa227af867be248efd5c268365d5ca69b9bcd804f27f734de8f270c') return;
     const internals = provider as unknown as { root?: unknown; compression?: unknown; config?: { root?: unknown; compression?: unknown } };
     const config = internals.config;
     if (typeof internals.root !== 'string' || !isAbsolute(internals.root)
@@ -209,7 +209,7 @@ export class NativeJsonlFiles {
       || (config.compression ?? 'zstd') !== internals.compression) return;
     const require = createRequire(import.meta.url);
     const metadata: unknown = require('@deepseek-ai/dsh-session-persistence-jsonl/package.json');
-    if ((metadata as { version?: unknown }).version !== '0.2.2-rc.3') return;
+    if ((metadata as { version?: unknown }).version !== '0.4.0-alpha.1') return;
     let root: string;
     try { root = await realpath(internals.root); }
     catch (error) { if (missing(error)) return; throw error; }

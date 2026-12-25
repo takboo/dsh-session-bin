@@ -370,7 +370,7 @@ export async function openRetirementFixture(root, options = {}) {
         verifiedNativeArchive: options.verifiedNativeArchive ?? (options.nativeArchive && !options.legacyQualificationOnly
           ? options.verified ?? (caps => caps.providerId === 'fixture-domain-v1' && caps.hostVersion === 'test-fixture-v1') : undefined),
         verified: options.verified ?? (caps => caps.providerId === 'fixture-domain-v1' && caps.hostVersion === 'test-fixture-v1') } });
-    off = fixture.ctx.root.on('domain/changed', change => {
+    off = fixture.ctx.on('domain/changed', change => {
       if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') void module.observeArchives(change.value.archivedSessionIds).catch(() => {});
     });
     await options.beforeReconcile?.({ fixture, module, owner, store, retirementStore });

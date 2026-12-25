@@ -16,6 +16,8 @@ test('startup captures a query provider that becomes ready while the owner journ
   const require = createRequire(import.meta.url);
   const cli = createRequire(require.resolve('@deepseek-ai/dsh/package.json'));
   const sdk = createRequire(cli.resolve('@deepseek-ai/dsh-base/package.json'));
+  const Projection = (await import(pathToFileURL(sdk.resolve('@deepseek-ai/dsh-session-projection')).href)).default;
+  await fixture.mount(Projection);
   const Query = (await import(pathToFileURL(sdk.resolve('@deepseek-ai/dsh-session-query-sqlite')).href)).default;
   const domain = fixture.ctx.storageDomain[Symbol.for('cordis.original')] ?? fixture.ctx.storageDomain;
   const original = domain.open;
@@ -31,7 +33,7 @@ test('startup captures a query provider that becomes ready while the owner journ
   try {
     await fixture.ctx.workspaceRegistry.archiveSession(SessionId('quiet'));
     const sibling = await transcript(fixture, 'sibling');
-    await fixture.mount(sessionBinPlugin(root), { coordinationDirectory: join(root, 'coordination') });
+    await fixture.mount(sessionBinPlugin(root, { candidateSdk: true }), { coordinationDirectory: join(root, 'coordination') });
     assert(mounted);
     const service = fixture.ctx.get('sessionBin');
     const plan = await service.preparePurge({ sessionId: 'quiet' });
@@ -98,7 +100,7 @@ test('same SDK instance reactivation can continue a trusted fenced native deleti
     assert.equal((await service.executePurge(plan)).status, 'pending-recovery');
     const stalePrepare = fixture.ctx.sessions.prepare.bind(fixture.ctx.sessions);
     await fixture.productFiber.dispose();
-    fiber = await fixture.mount(sessionBinPlugin(root), { coordinationDirectory: join(root, 'coordination') });
+    fiber = await fixture.mount(sessionBinPlugin(root, { candidateSdk: true }), { coordinationDirectory: join(root, 'coordination') });
     const next = fixture.ctx.get('sessionBin');
     assert.equal((await next.getPurgeOperation(plan.operationId)).result.status, 'success');
     assert.equal(await fixture.ctx.sessionPersistence.stat(SessionId('quiet')), undefined);
@@ -148,7 +150,7 @@ const archive = fixture => fixture.ctx.workspaceRegistry.archiveSession(SessionI
 
 test('production single delete erases real JSONL bytes and converges native membership while retaining sibling and stable lock', { timeout: 20000 }, async t => {
   const root = await createScratch('native-delete-real-'); t.diagnostic(root);
-  let fixture = await openFixture(root, { seed: true, legacy: false });
+  let fixture = await openFixture(root, { seed: true, legacy: false, candidateSdk: true });
   let result; let plan;
   try {
     const sibling = await transcript(fixture, 'sibling');
@@ -177,7 +179,7 @@ test('production single delete erases real JSONL bytes and converges native memb
     await assertStableSessionLock(directory, beforeLock);
     assert.deepEqual(await transcript(fixture, 'sibling'), sibling);
     assert.deepEqual(await fixture.bin.executePurge(plan), result);
-    await fixture.close(); fixture = await openFixture(root, { legacy: false });
+    await fixture.close(); fixture = await openFixture(root, { legacy: false, candidateSdk: true });
     assert.deepEqual(await fixture.bin.executePurge(plan), result);
     assert.equal(await fixture.ctx.sessionPersistence.stat(SessionId('quiet')), undefined);
     assert.deepEqual(await transcript(fixture, 'sibling'), sibling);
@@ -186,7 +188,7 @@ test('production single delete erases real JSONL bytes and converges native memb
 });
 
 test('native deletion refuses active and retained raw handles without changing bytes or pausing the plugin', { timeout: 20000 }, async () => {
-  const fixture = await openFixture(await createScratch('native-delete-held-'), { seed: true, legacy: false });
+  const fixture = await openFixture(await createScratch('native-delete-held-'), { seed: true, legacy: false, candidateSdk: true });
   let handle;
   try {
     await archive(fixture);

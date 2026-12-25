@@ -217,7 +217,7 @@ test('a real Client plugin consumes its mounted namespace through an injected ch
     await fixture.unmount();
     fiber = fixture.client.plugin(feature);
     await fiber;
-    assert.match(forbidden?.message ?? '', /cannot get property "remote\.sessionBin" without inject/);
+    assert.match(forbidden?.message ?? '', /cannot get property "remote:sessionBin" without inject/);
     assert.deepEqual(success(result), []);
     assert.equal(activation, 1);
     await fiber.dispose();
@@ -227,7 +227,7 @@ test('a real Client plugin consumes its mounted namespace through an injected ch
     forbidden = undefined;
     fiber = fixture.client.plugin(feature);
     await fiber;
-    assert.match(forbidden?.message ?? '', /cannot get property "remote\.sessionBin" without inject/);
+    assert.match(forbidden?.message ?? '', /cannot get property "remote:sessionBin" without inject/);
     assert.deepEqual(success(result), []);
     assert.equal(activation, 2);
     await fiber.dispose();

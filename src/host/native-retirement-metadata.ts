@@ -115,7 +115,7 @@ export class NativeMetadataAdapter {
       || !(workspace.headers instanceof Map)
       || !methods(sessions, ['get', 'prepare', 'enter', 'announce'])) return undefined;
     if (cache && (cache.constructor.name !== 'SessionProjectionCache' || !(cache.dirty instanceof Map)
-      || !methods(cache, ['put', 'requireTable', 'write', 'coldSnapshot', 'hydratePrepared', 'cachedSnapshot', 'cachedPredecessorTitle']))) return undefined;
+      || !methods(cache, ['put', 'requireTable', 'write', 'checkpointRowsFor', 'checkpointRowsForHeader']))) return undefined;
     if (cache) {
       const table = cache.requireTable(); const domain = ctx.storageDomain.get('session_projcache') as unknown as ObjectPort | undefined;
       if (table?.constructor.name !== 'KvTableImpl' || table.tableName !== 'sessions' || !(table.records instanceof Map)
@@ -131,8 +131,8 @@ export class NativeMetadataAdapter {
         && query._db === undefined && query._ready === undefined;
       if (query.constructor.name !== 'SqliteSessionQueryEngine' || (!enabled && !disabledMemory)
         || typeof query.config?.path !== 'string'
-        || !methods(query, ['searchSessions', 'listSessions', 'observeSession', 'inspectSession', '_serialized']) || !(query._observations?.cache instanceof Map)
-        || !methods(query._observations, ['read', 'inspect', 'store'])) return undefined;
+        || !methods(query, ['searchSessions', 'listSessions', 'observeSession', '_serialized']) || !(query._observations?.cache instanceof Map)
+        || !methods(query._observations, ['read', 'store'])) return undefined;
     }
     if (controller && (controller.constructor.name !== 'SessionController'
       || controller.historyController?.constructor.name !== 'HistoryController'
@@ -511,10 +511,10 @@ export class NativeMetadataAdapter {
       });
       if (this.cache) {
         this.wrap(this.cache, 'put', original => (id: string, ...args: unknown[]) => this.tracked(id, async () => original(id, ...args)));
-        for (const name of ['cachedSnapshot', 'cachedPredecessorTitle', 'coldSnapshot']) this.wrap(this.cache, name,
+        this.wrap(this.cache, 'checkpointRowsForHeader',
           original => (header: ObjectPort, ...args: unknown[]) => { this.assert(header.id); return original(header, ...args); });
-        this.wrap(this.cache, 'hydratePrepared', original => (session: ObjectPort, ...args: unknown[]) => {
-          this.assert(session.id); return original(session, ...args);
+        this.wrap(this.cache, 'checkpointRowsFor', original => (data: ObjectPort, ...args: unknown[]) => {
+          this.assert(data.header.id); return original(data, ...args);
         });
       }
       if (this.query) {
@@ -525,12 +525,6 @@ export class NativeMetadataAdapter {
           try { this.assert(id); return this.guardedObservation(id, observation); }
           catch (error) { observation[Symbol.dispose](); throw error; }
         }));
-        // The SDK's detached getter acquires its lease without going through read().
-        this.wrap(this.query._observations, 'inspect', original => (id: string, read: Method, signal?: AbortSignal) =>
-          this.tracked(id, () => original(id, (session: ObjectPort) => {
-            this.assert(id);
-            return read(session);
-          }, signal)));
         this.wrap(this.query._observations, 'store', original => (id: string, ...args: unknown[]) => { this.assert(id); return original(id, ...args); });
         for (const name of ['readSession', 'readTitle', 'readTitleSnapshot', 'listEvents', 'filterEvents', 'readSurface', 'traceSession']) {
           if (typeof this.query[name] === 'function') this.wrap(this.query, name, original => (id: string, ...args: unknown[]) =>

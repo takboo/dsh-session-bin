@@ -1,3 +1,4 @@
+import { checkpointSession } from '../scripts/gui-fixture.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
@@ -66,7 +67,7 @@ async function fixture({ cache = false, query = false, realAdmission = false, qu
   const root = await createScratch('native-metadata-');
   const f = await openFixture(root, { seed: true, plugin: false });
   try {
-    if (cache || controller) await f.mount(Projection);
+    if (cache || controller || query) await f.mount(Projection);
     if (cache) await f.mount(Cache, { writeEveryEvents: 16, writeIntervalMs: 1000 });
     if (query) await f.mount(Query, { path: queryPath ?? join(root, 'query.sqlite'), openAt: queryOpenAt });
     await f.ctx.workspaceRegistry.archiveSession(SessionId('quiet'));
@@ -111,9 +112,7 @@ test('every platform refuses the retained whole-unit source that can bootstrap t
   const f = await fixture({ cache: true });
   try {
     const cache = f.ctx.get('sessionProjectionCache');
-    const handle = await f.ctx.sessionPersistence.open(SessionId('quiet'), 'read');
-    try { const log = await handle.read(); cache.coldSnapshot(handle.header, handle.inheritedEventCount, log.events); }
-    finally { await handle.close(); }
+    await checkpointSession(f.ctx, SessionId('quiet'));
     const table = cache.requireTable(); await table.host.enqueue(async () => undefined);
     const payload = structuredClone(table.get('quiet')); assert(payload);
     const document = join(table.host.unit.tableDir('sessions'), 'quiet.json');
@@ -203,9 +202,7 @@ test('projection cache private put gate covers cold write-back and target row de
   try {
     const cache = f.ctx.get('sessionProjectionCache');
     for (const id of ['quiet', 'sibling']) {
-      const handle = await f.ctx.sessionPersistence.open(SessionId(id), 'read');
-      try { const log = await handle.read(); cache.coldSnapshot(handle.header, handle.inheritedEventCount, log.events); }
-      finally { await handle.close(); }
+      await checkpointSession(f.ctx, SessionId(id));
       await f.a.drain(id);
     }
     const snapshot = await f.adapter.capture('quiet'); assert(snapshot.cache.present);
@@ -215,7 +212,7 @@ test('projection cache private put gate covers cold write-back and target row de
     assert.equal(await f.adapter.converge(snapshot, expected, request), true);
     assert.equal(cache.requireTable().get('quiet'), undefined);
     assert.deepEqual(cache.requireTable().get('sibling'), sibling);
-    assert.throws(() => cache.coldSnapshot({ id: 'quiet' }, 0, []), /fenced/);
+    assert.throws(() => cache.checkpointRowsForHeader({ id: 'quiet' }), /fenced/);
   } finally { await f.close(); }
 });
 
@@ -245,7 +242,12 @@ test('a captured native query inspection cannot read a fenced prepared session',
   let inspect;
   const f = await fixture({ query: true, beforeInstall: ({ ctx }) => {
     const query = ctx.get('sessionQuery');
-    inspect = query.inspectSession.bind(query);
+    const observe = query.observeSession.bind(query);
+    inspect = async (id, read) => {
+      const observation = await observe(id);
+      try { return read(observation.header); }
+      finally { observation[Symbol.dispose](); }
+    };
   } });
   try {
     assert.equal(await inspect(SessionId('quiet'), session => session.id), 'quiet');
@@ -260,12 +262,10 @@ test('cache row scope drift returns known pending instead of deleting a newly pu
   const f = await fixture({ cache: true });
   try {
     const snapshot = await f.adapter.capture('quiet'); assert.equal(snapshot.cache.present, false);
-    const cache = f.ctx.get('sessionProjectionCache'); const handle = await f.ctx.sessionPersistence.open(SessionId('quiet'), 'read');
-    try { const log = await handle.read(); cache.coldSnapshot(handle.header, handle.inheritedEventCount, log.events); }
-    finally { await handle.close(); }
+    await checkpointSession(f.ctx, SessionId('quiet'));
     await f.a.drain('quiet'); retire(f);
     assert.equal(await f.adapter.converge(snapshot, expected, request), false);
-    assert(cache.requireTable().get('quiet')); assert(f.ctx.workspaceRegistry.archivedSessionIds.includes('quiet'));
+    assert(f.ctx.sessionProjectionCache.requireTable().get('quiet')); assert(f.ctx.workspaceRegistry.archivedSessionIds.includes('quiet'));
   } finally { await f.close(); }
 });
 
@@ -457,6 +457,7 @@ test('disabled query with a durable index path remains unqualified', async () =>
   const root = await createScratch('native-metadata-disabled-durable-');
   const f = await openFixture(root, { seed: true, plugin: false });
   try {
+    await f.mount(Projection);
     await f.mount(Query, { path: join(root, 'possibly-historical-index.sqlite'), openAt: 'never' });
     assert.equal(await NativeMetadataAdapter.open(f.ctx, admission()), undefined);
   } finally { await f.close(); }

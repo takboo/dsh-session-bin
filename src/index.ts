@@ -142,7 +142,7 @@ export class SessionBin extends Service {
         reconcileLegacy: () => this.legacy.operations(),
         reconcileLegacyPurge: () => this.legacy.reconcilePurge(),
       });
-      stopListening = this.ctx.root.on('domain/changed', change => {
+      stopListening = this.ctx[Context.root].on('domain/changed', change => {
         if (change.domain !== 'workspace' || change.table !== '' || change.operation !== 'put') return;
         const state = workspaceDomainState.parse(change.value);
         // Both consumers capture the frame synchronously before their queues yield.

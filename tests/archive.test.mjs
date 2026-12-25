@@ -17,7 +17,7 @@ async function openArchive(fixture, { storeWrapper = value => value, nativeWrapp
   const store = new product.DomainArchiveStore(domain);
   const native = new product.DshBinPort(fixture.ctx);
   const module = new product.ArchiveModule(storeWrapper(store), nativeWrapper(native), options);
-  const off = fixture.ctx.root.on('domain/changed', change => {
+  const off = fixture.ctx.on('domain/changed', change => {
     if (change.domain === 'workspace' && change.table === '' && change.operation === 'put') {
       void module.observeArchives(change.value.archivedSessionIds).catch(() => {});
     }

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { setTimeout as delay } from 'node:timers/promises';
 
 export const fixtures = [
   { id: 'gui-quiet', title: '待整理的设计讨论', workspace: 'primary' },
@@ -10,6 +9,17 @@ export const fixtures = [
   { id: 'gui-prearchived', title: '原先已归档的讨论', workspace: 'secondary', archived: true },
 ];
 export const fixtureWorkspaces = { primary: 'GUI 主工作区', secondary: 'GUI 第二工作区' };
+
+// DSH 0.4 checkpoints a restored session after its original writer closes.
+export async function checkpointSession(ctx, id) {
+  const data = await ctx.sessionData.open(id, { mode: 'write' });
+  try {
+    const session = ctx.sessions.prepare(data, { mode: 'restore' });
+    await ctx.sessionProjectionCache.write(session);
+  } finally {
+    await data.close();
+  }
+}
 
 export async function openSdkFixture(paths, seed = false, sdkRequire = createRequire(import.meta.url)) {
   const load = name => import(pathToFileURL(sdkRequire.resolve(name)).href);
@@ -46,8 +56,10 @@ export async function openSdkFixture(paths, seed = false, sdkRequire = createReq
       const projections = await import(pathToFileURL(baseLookup.resolve('@deepseek-ai/dsh-session-projection')).href);
       const title = await import(pathToFileURL(baseLookup.resolve('@deepseek-ai/dsh-session-title')).href);
       const cache = await import(pathToFileURL(baseLookup.resolve('@deepseek-ai/dsh-session-projection-cache')).href);
+      const persisted = await import(pathToFileURL(baseLookup.resolve('@deepseek-ai/dsh-session-data-persisted')).href);
+      await mount(persisted.default);
       await mount(projections.default);
-      ctx.sessionProjections.register(title.titleProjectionDefinition);
+      await ctx.sessionProjections.register(title.titleProjectionDefinition);
       await mount(cache.default, { writeEveryEvents: 200, writeIntervalMs: 5000 });
       for (const [index, fixture] of fixtures.entries()) {
         const header = buildSessionHeader(SessionId(fixture.id), {
@@ -69,14 +81,10 @@ export async function openSdkFixture(paths, seed = false, sdkRequire = createReq
             } },
           ]);
           await handle.flush();
-          const persisted = await handle.read();
-          ctx.sessionProjectionCache.coldSnapshot(handle.header, handle.inheritedEventCount, persisted.events);
-          const deadline = Date.now() + 15000;
-          while (ctx.sessionProjectionCache.cachedSnapshot(handle.header)?.values.title !== fixture.title) {
-            assert(Date.now() < deadline, 'Title projection must become durable before the real Web startup');
-            await delay(50);
-          }
         } finally { await handle.close(); }
+        await checkpointSession(ctx, header.id);
+        assert.equal(ctx.sessionData.getStatesFromCache(header)?.states.title, fixture.title,
+          'Title projection must become durable before the real Web startup');
       }
     }
     await mount(WorkspaceRegistry);

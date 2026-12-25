@@ -76,6 +76,7 @@ async function metadataServicesReady(ctx: Context): Promise<boolean> {
 export interface NativeRetirementOptions {
   /** Independent composition qualification, used by isolated candidate-platform fixtures.
    * The production Service never takes this callback from Host configuration. */
+  candidateSdkQualification?: () => boolean;
   platformQualification?: (runtime: { platform: NodeJS.Platform; arch: string; node: string }) => boolean;
   checkpoint?: RetirementOwnerCoordinatorOptions['checkpoint'];
   canAdvance?: RetirementOwnerCoordinatorOptions['canAdvance'];
@@ -126,7 +127,7 @@ export class NativeRetirementOwner implements SessionRetirementOwnerV1 {
     if (!nativePlatformVerified() && !options.platformQualification?.({
       platform: process.platform, arch: process.arch, node: process.versions.node,
     })) return;
-    const fingerprint = await nativeRetirementSdkFingerprint();
+    const fingerprint = await nativeRetirementSdkFingerprint(options.candidateSdkQualification);
     if (fingerprint === null) return;
     if (!await metadataServicesReady(ctx)) return;
     const files = await NativeJsonlFiles.open(ctx.sessionPersistence);

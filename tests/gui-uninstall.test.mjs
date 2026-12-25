@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCommand } from '../scripts/verify-gui.mjs';
 import { runObservedCli } from './helpers/gui-cli-worker.mjs';
+import { targetManifest } from '../scripts/compatibility/proposal.mjs';
 import { configuredPackageManager } from '../scripts/package-manager.mjs';
 
 const require = createRequire(import.meta.url);
@@ -92,11 +93,38 @@ test('public CLI add/remove fully exits in an isolated Web profile', {
   try {
     const pack = await configuredPackageManager(['exec', 'npm', 'pack', '--json', '--ignore-scripts', '--offline',
       '--userconfig', userconfig, '--globalconfig', globalconfig, '--cache', join(root, 'npm-cache'), '--pack-destination', root]);
-    const packed = await runCommand(pack.file, pack.args, { cwd: workspace, env }, 'Packing the current CLI fixture');
-    const [metadata] = JSON.parse(packed.stdout);
-    const tarball = join(root, metadata.filename);
-    const add = await runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball,
-      '--ignore-scripts', '--prefer-offline', `--store-dir=${store}`, `--cache-dir=${cache}`], { cwd, env });
+    const manifest = JSON.parse(await readFile(join(workspace, 'package.json'), 'utf8'));
+    const sdk = require('@deepseek-ai/dsh/package.json').version;
+    const packAndAdd = async (directory, profileHome) => {
+      const packed = await runCommand(pack.file, pack.args, { cwd: directory, env }, 'Packing the CLI fixture');
+      const [metadata] = JSON.parse(packed.stdout);
+      const tarball = join(root, metadata.filename);
+      return runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball,
+        '--ignore-scripts', '--prefer-offline', `--store-dir=${store}`, `--cache-dir=${cache}`],
+      { cwd, env: { ...env, DSH_HOME: profileHome } });
+    };
+    let packageRoot = workspace;
+    if (manifest.engines.dsh !== sdk) {
+      assert.equal(manifest.engines.dsh, '0.2.2-rc.3');
+      assert.equal(sdk, '0.4.0-alpha.1');
+      const rejected = await packAndAdd(workspace, join(root, 'unsupported-home'));
+      assert(rejected.naturalClose, rejected.stderr);
+      assert.equal(rejected.exit.code, 1, rejected.stderr);
+      assert(rejected.stderr.includes(`incompatible with dsh ${sdk}`), rejected.stderr);
+      assert(rejected.stderr.includes(`"engines.dsh":"${manifest.engines.dsh}"`), rejected.stderr);
+
+      // Exercise the target proposal in isolation while the published engine is pending.
+      // Only the engine may differ from the tree being tested.
+      const candidate = targetManifest(manifest, sdk);
+      assert.deepEqual(candidate, { ...manifest, engines: { ...manifest.engines, dsh: sdk } });
+      packageRoot = join(root, 'candidate');
+      await mkdir(packageRoot);
+      for (const file of [...manifest.files, 'README.md']) {
+        await cp(join(workspace, file), join(packageRoot, file), { recursive: true });
+      }
+      await writeFile(join(packageRoot, 'package.json'), JSON.stringify(candidate));
+    }
+    const add = await packAndAdd(packageRoot, home);
     assertCommandClosed(add, 'public plugin add');
     const profilePath = join(home, 'profiles', 'web', 'package.json');
     const installed = JSON.parse(await readFile(profilePath, 'utf8'));

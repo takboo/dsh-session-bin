@@ -3,7 +3,7 @@ import * as cordis from '@deepseek-ai/cordis';
 import { TypertRegistry } from '@deepseek-ai/dsh-typert-registry';
 import { TypertGatewayService } from '@deepseek-ai/dsh-api-gateway';
 import { RemoteAccessService } from '@deepseek-ai/dsh-api-remote-access';
-import { HostConnectionService } from '@deepseek-ai/dsh-client-connection';
+import { ConnectionAuthentication, HostConnectionService } from '@deepseek-ai/dsh-client-connection';
 import { createScratch, openFixture } from './fixture.mjs';
 import { sessionBinRemoteContribution } from '../../dist/remote.js';
 
@@ -25,12 +25,9 @@ export async function openRemoteFixture({ seed = true } = {}) {
   const client = new cordis.Context();
   let disposeEvents;
   try {
-    await fixture.mount({ name: 'remote-test-connection', apply(ctx) {
-      new HostConnectionService(ctx, [], {
-        isAuthenticated: () => true,
-        authenticatedUrl: url => url,
-        authorizeIndex: () => true,
-      });
+    await fixture.mount(ConnectionAuthentication);
+    await fixture.mount({ name: 'remote-test-connection', inject: ['connection:authentication'], apply(ctx) {
+      new HostConnectionService(ctx, []);
     } });
     await fixture.mount(RemoteAccessService);
     await fixture.mount(TypertGatewayService);

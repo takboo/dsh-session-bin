@@ -36,7 +36,15 @@ export function candidatePlatformQualification(root) {
   };
 }
 
-export function nativeOwnerOptions(root, options = {}) {
+export function candidateNativeOwnerOptions(root, options = {}) {
+  const candidateSdkQualification = () => {
+    assertIsolatedRoot(root);
+    return true;
+  };
+  return nativeOwnerOptions(root, { ...options, candidateSdkQualification });
+}
+
+function nativeOwnerOptions(root, options = {}) {
   if (!platformVerification) return options;
   assert.equal(process.versions.node, exactNode, 'candidate platform verification is pinned to the audited Node runtime');
   if (desktopVerification) {
@@ -50,9 +58,10 @@ export function nativeOwnerOptions(root, options = {}) {
   return { ...options, platformQualification: candidatePlatformQualification(root) };
 }
 
-export function sessionBinPlugin(root) {
-  if (!platformVerification) return product;
-  const ownerOptions = nativeOwnerOptions(root);
+export function sessionBinPlugin(root, { candidateSdk = false } = {}) {
+  if (!candidateSdk && !platformVerification) return product;
+  const ownerOptions = candidateSdk ? candidateNativeOwnerOptions(root)
+    : nativeOwnerOptions(root);
   class CandidateSessionBin extends product.SessionBin {
     constructor(ctx, config) {
       super(ctx, config, ownerCtx => product.NativeRetirementOwner.open(ownerCtx, ownerOptions));

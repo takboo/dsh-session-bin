@@ -108,7 +108,7 @@ export class SessionBinRemote extends TypertRemoteService {
     const changed = () => { dirty = true; wake.resolve(); };
     // Subscribe before the first list. Every generation receives a full baseline;
     // notifications are coalesced into replacement snapshots, with no replay cursor.
-    const off = this.ctx.root.on('domain/changed', change => {
+    const off = this.ctx[Context.root].on('domain/changed', change => {
       if (change.domain === 'session_bin_purge') { deletionDirty = true; changed(); }
       else if (change.domain === 'session_archive' || change.domain === 'workspace') changed();
     });
