@@ -1310,6 +1310,35 @@ async function main() {
   let beforeLogs;
   let beforePhysical;
   try {
+    const launchOptions = {
+      executablePath: executable, headless: true, locale: browserLocale, viewport: { width: 1440, height: 900 },
+      colorScheme: 'light', reducedMotion: 'reduce', env: browserEnvironment,
+      args: ['--no-proxy-server', '--disable-breakpad', '--disable-crash-reporter'],
+    };
+    // Compare the Intel runner's first Gateway handshake with stock DSH.
+    // Use separate profiles so the measured plugin boot still starts fresh.
+    if (process.platform === 'darwin' && process.arch === 'x64') {
+      const home = join(scratch, 'native-home');
+      await mkdir(home, { mode: 0o700 });
+      const native = await startHost(cli, { ...environment, DSH_HOME: home }, paths.primary, 'native-host.log');
+      const control = { checks: [], browserConsole: [], browserConsoleDetails: [], pageErrors: [], hostShutdown: [] };
+      report.nativeControl = control;
+      browserContext = await chromium.launchPersistentContext(join(scratch, 'native-browser'), launchOptions);
+      const page = browserContext.pages()[0] ?? await browserContext.newPage();
+      page.setDefaultTimeout(15000);
+      observePage(page, control, 'before-install');
+      stallControlOnFirstSocket(page, control);
+      await page.goto(native.authenticatedUrl, { waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => Array.isArray(window.__DSH_BOOT__?.entries));
+      assert(!await page.evaluate(() => window.__DSH_BOOT__.entries.some(entry => entry.id === '@takboo/dsh-session-bin')));
+      await button(page, ui.viewOptions).waitFor({ state: 'visible' });
+      assert.equal(control.controlProcessStall?.result, 'timed-out');
+      await drainDiagnostics();
+      await browserContext.close();
+      browserContext = undefined;
+      recordHostShutdown(await stopChild(native.child), control, 'before-install');
+      activeHost = undefined;
+    }
     const fixture = await openSdkFixture(paths, true);
     try {
       beforeLogs = await readLogs(fixture);
@@ -1341,14 +1370,7 @@ async function main() {
     const host = await startHost(cli, environment, paths.primary, 'host.log');
     report.hostLaunches.push({ stage: 'installed-host', cli, shutdownDelivery: host.shutdownDelivery });
     report.url = host.cleanUrl;
-    browserContext = await chromium.launchPersistentContext(paths.browser, {
-      // Keep DevTools traffic off the small macOS pipe during the deliberate
-      // controller stall. Chromium chooses a fresh loopback port for this profile.
-      cdpPort: process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' ? 0 : undefined,
-      executablePath: executable, headless: true, locale: browserLocale, viewport: { width: 1440, height: 900 },
-      colorScheme: 'light', reducedMotion: 'reduce', env: browserEnvironment,
-      args: ['--no-proxy-server', '--disable-breakpad', '--disable-crash-reporter'],
-    });
+    browserContext = await chromium.launchPersistentContext(paths.browser, launchOptions);
     report.browser = browserContext.browser()?.version() ?? 'system Chrome';
     const page = browserContext.pages()[0] ?? await browserContext.newPage();
     page.setDefaultTimeout(15000);
