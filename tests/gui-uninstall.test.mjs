@@ -51,12 +51,18 @@ test('failed commands retain diagnostics from both stdout and stderr with tokens
     && !error.message.includes('fixture-secret'));
 });
 
-test('public CLI add/remove fully exits in an isolated Web profile', {
-  timeout: 30000,
-}, async () => {
+const manifest = JSON.parse(await readFile(join(workspace, 'package.json'), 'utf8'));
+const sdk = require('@deepseek-ai/dsh/package.json').version;
+
+async function cliFixture(t) {
+  if (manifest.engines.dsh !== sdk) {
+    assert.equal(manifest.engines.dsh, '0.2.2-rc.3');
+    assert.equal(sdk, '0.4.0-alpha.1');
+  }
   const lifecycle = join(workspace, '.local', 'lifecycle');
   await mkdir(lifecycle, { recursive: true, mode: 0o700 });
   const root = await mkdtemp(join(lifecycle, 'gui-uninstall-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, 'dsh-home');
   const cwd = join(root, 'workspace');
   const tmp = join(root, 'tmp');
@@ -90,52 +96,56 @@ test('public CLI add/remove fully exits in an isolated Web profile', {
   for (const key of ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NPM_TOKEN', 'NODE_AUTH_TOKEN',
     'DSH_SNAPSHOT', 'DSH_WEB_URL', 'DSH_PROFILE', 'NODE_OPTIONS']) delete env[key];
 
-  try {
-    const pack = await configuredPackageManager(['exec', 'npm', 'pack', '--json', '--ignore-scripts', '--offline',
-      '--userconfig', userconfig, '--globalconfig', globalconfig, '--cache', join(root, 'npm-cache'), '--pack-destination', root]);
-    const manifest = JSON.parse(await readFile(join(workspace, 'package.json'), 'utf8'));
-    const sdk = require('@deepseek-ai/dsh/package.json').version;
-    const packAndAdd = async (directory, profileHome) => {
-      const packed = await runCommand(pack.file, pack.args, { cwd: directory, env }, 'Packing the CLI fixture');
-      const [metadata] = JSON.parse(packed.stdout);
-      const tarball = join(root, metadata.filename);
-      return runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball,
-        '--ignore-scripts', '--prefer-offline', `--store-dir=${store}`, `--cache-dir=${cache}`],
-      { cwd, env: { ...env, DSH_HOME: profileHome } });
-    };
-    let packageRoot = workspace;
-    if (manifest.engines.dsh !== sdk) {
-      assert.equal(manifest.engines.dsh, '0.2.2-rc.3');
-      assert.equal(sdk, '0.4.0-alpha.1');
-      const rejected = await packAndAdd(workspace, join(root, 'unsupported-home'));
-      assert(rejected.naturalClose, rejected.stderr);
-      assert.equal(rejected.exit.code, 1, rejected.stderr);
-      assert(rejected.stderr.includes(`incompatible with dsh ${sdk}`), rejected.stderr);
-      assert(rejected.stderr.includes(`"engines.dsh":"${manifest.engines.dsh}"`), rejected.stderr);
+  const pack = await configuredPackageManager(['exec', 'npm', 'pack', '--json', '--ignore-scripts', '--offline',
+    '--userconfig', userconfig, '--globalconfig', globalconfig, '--cache', join(root, 'npm-cache'), '--pack-destination', root]);
+  const packAndAdd = async directory => {
+    const packed = await runCommand(pack.file, pack.args, { cwd: directory, env }, 'Packing the CLI fixture');
+    const [metadata] = JSON.parse(packed.stdout);
+    const tarball = join(root, metadata.filename);
+    return runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball,
+      '--ignore-scripts', '--prefer-offline', `--store-dir=${store}`, `--cache-dir=${cache}`],
+    { cwd, env });
+  };
+  return { root, home, cwd, env, packAndAdd };
+}
 
-      // Exercise the target proposal in isolation while the published engine is pending.
-      // Only the engine may differ from the tree being tested.
-      const candidate = targetManifest(manifest, sdk);
-      assert.deepEqual(candidate, { ...manifest, engines: { ...manifest.engines, dsh: sdk } });
-      packageRoot = join(root, 'candidate');
-      await mkdir(packageRoot);
-      for (const file of [...manifest.files, 'README.md']) {
-        await cp(join(workspace, file), join(packageRoot, file), { recursive: true });
-      }
-      await writeFile(join(packageRoot, 'package.json'), JSON.stringify(candidate));
+// The compatibility workspace already declares the target engine. Only the
+// pending proposal has a second, incompatible package to exercise.
+if (manifest.engines.dsh !== sdk) {
+  test('public CLI refuses the unmodified package with the pending engine', { timeout: 30000 }, async t => {
+    const { packAndAdd } = await cliFixture(t);
+    const rejected = await packAndAdd(workspace);
+    assert(rejected.naturalClose, rejected.stderr);
+    assert.equal(rejected.exit.code, 1, rejected.stderr);
+    assert(rejected.stderr.includes(`incompatible with dsh ${sdk}`), rejected.stderr);
+    assert(rejected.stderr.includes(`"engines.dsh":"${manifest.engines.dsh}"`), rejected.stderr);
+  });
+}
+
+test('public CLI add/remove fully exits in an isolated Web profile', { timeout: 30000 }, async t => {
+  const { root, home, cwd, env, packAndAdd } = await cliFixture(t);
+  let packageRoot = workspace;
+  if (manifest.engines.dsh !== sdk) {
+    // Exercise the target proposal in isolation while the published engine is pending.
+    // Only the engine may differ from the tree being tested.
+    const candidate = targetManifest(manifest, sdk);
+    assert.deepEqual(candidate, { ...manifest, engines: { ...manifest.engines, dsh: sdk } });
+    packageRoot = join(root, 'candidate');
+    await mkdir(packageRoot);
+    for (const file of [...manifest.files, 'README.md']) {
+      await cp(join(workspace, file), join(packageRoot, file), { recursive: true });
     }
-    const add = await packAndAdd(packageRoot, home);
-    assertCommandClosed(add, 'public plugin add');
-    const profilePath = join(home, 'profiles', 'web', 'package.json');
-    const installed = JSON.parse(await readFile(profilePath, 'utf8'));
-    assert(installed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
-
-    const remove = await runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'remove', '@takboo/dsh-session-bin',
-      `--store-dir=${store}`, `--cache-dir=${cache}`], { cwd, env });
-    assertCommandClosed(remove, 'public plugin remove');
-    const removed = JSON.parse(await readFile(profilePath, 'utf8'));
-    assert(!removed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
-  } finally {
-    await rm(root, { recursive: true, force: true });
+    await writeFile(join(packageRoot, 'package.json'), JSON.stringify(candidate));
   }
+  const add = await packAndAdd(packageRoot);
+  assertCommandClosed(add, 'public plugin add');
+  const profilePath = join(home, 'profiles', 'web', 'package.json');
+  const installed = JSON.parse(await readFile(profilePath, 'utf8'));
+  assert(installed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
+
+  const remove = await runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'remove', '@takboo/dsh-session-bin',
+    `--store-dir=${store}`, `--cache-dir=${cache}`], { cwd, env });
+  assertCommandClosed(remove, 'public plugin remove');
+  const removed = JSON.parse(await readFile(profilePath, 'utf8'));
+  assert(!removed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
 });
