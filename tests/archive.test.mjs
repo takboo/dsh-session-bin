@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session';
 import { workspaceDomainState } from '@deepseek-ai/dsh-workspace';
 import * as product from '../dist/index.js';
 import { planSchema } from '../dist/operations.js';
@@ -28,6 +28,42 @@ async function openArchive(fixture, { storeWrapper = value => value, nativeWrapp
     try { await module.close(); }
     finally { off(); await domain.close(); await release(); }
   })() };
+}
+
+for (const origin of ['side', 'rewind']) {
+  test(`${origin} sessions can be archived but cannot obtain a deletion witness`, async () => {
+    const root = await createScratch('origin-');
+    const fixture = await openFixture(root, { plugin: false });
+    const opened = await openArchive(fixture);
+    const bin = opened.module;
+    try {
+      const { ctx } = fixture;
+      const id = SessionId('child');
+      const header = buildSessionHeader(id, { origin, parentSession: SessionId('source') });
+      const handle = await ctx.sessionPersistence.create(header);
+      try {
+        await handle.append([{ type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } }]);
+        await handle.flush();
+      } finally { await handle.close(); }
+      await ctx.workspaceRegistry.archiveSession(id);
+      assert.deepEqual((await bin.list()).map(entry => entry.sessionId), [id]);
+      const snapshot = await ctx.sessionPersistence.stat(id);
+      assert.equal(snapshot.header.origin, origin);
+
+      // Exercise both owner entry points independently of platform qualification.
+      const owner = Object.assign(Object.create(product.NativeRetirementOwner.prototype), {
+        ctx, originalProvider: ctx.sessionPersistence[Symbol.for('cordis.original')] ?? ctx.sessionPersistence,
+        observations: new Set(), scopes: new Map(),
+        admission: { requiresRecovery: () => false, isRetired: () => false, acquire: async () => () => {}, drain: async () => {} },
+        metadata: { releaseIdle: async () => {}, capture: async () => {} },
+        provider: { busyReason: () => null, stat: async () => snapshot },
+      });
+      assert.equal(await owner.eligibility(id), 'native/origin-unsupported');
+      await assert.rejects(owner.inspect(id), /native\/origin-unsupported/);
+      await ctx.workspaceRegistry.unarchiveSession(id);
+      assert.deepEqual(await bin.list(), []);
+    } finally { await opened.close(); await fixture.close(); }
+  });
 }
 
 function legacyPlan(sessionId, action = 'bin', operationId = randomUUID()) {

@@ -8,9 +8,10 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 import { Context } from '@deepseek-ai/cordis';
-import { SessionId, SessionStore, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
+import { SessionId, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
+import { SessionStore } from '@deepseek-ai/dsh-session-store';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
-import { createScratch, openFixture, transcript } from './helpers/fixture.mjs';
+import { createScratch, openFixture, prepareSession, transcript } from './helpers/fixture.mjs';
 import { assertStableSessionLock } from './helpers/platform-fixture.mjs';
 
 // Admission probes, not an erasure implementation. Public SDK operations only;
@@ -103,7 +104,7 @@ for (const compression of ['none', 'zstd']) {
     let observerStarted = false;
     let observerCompleted = false;
     try {
-      const session = fixture.ctx.sessions.prepare(SessionId('disposal'), { meta: { createdAt: 123 } });
+      const session = prepareSession(fixture.ctx.sessions, SessionId('disposal'), { createdAt: 123 });
       writer = await fixture.ctx.sessionPersistence.create(session.header);
       // Delay the caller-owned public close method to model a slow resource owner.
       const originalClose = writer.close.bind(writer);
@@ -177,11 +178,11 @@ test('deletion admission: identical headers cannot distinguish exact live lifecy
   try {
     const id = SessionId('reused');
     const meta = { createdAt: 123, cwd: join(root, 'workspace') };
-    const first = fixture.ctx.sessions.prepare(id, { meta });
+    const first = prepareSession(fixture.ctx.sessions, id, meta);
     const detachFirst = fixture.ctx.sessions.enter(first);
     fixture.ctx.sessions.announce(first);
     detachFirst();
-    const second = fixture.ctx.sessions.prepare(id, { meta });
+    const second = prepareSession(fixture.ctx.sessions, id, meta);
     detachSecond = fixture.ctx.sessions.enter(second);
     fixture.ctx.sessions.announce(second);
     assert.notEqual(first, second);
@@ -201,7 +202,7 @@ test('deletion admission: unmaterialized sessions are visible only to their pers
     await other.plugin(SessionStore);
     await other.plugin(Jsonl, { root: join(root, 'logs'), compression: 'none' });
     assert.notEqual(fixture.ctx.sessionPersistence.identity, other.sessionPersistence.identity);
-    const session = fixture.ctx.sessions.prepare(SessionId('pending'), { meta: { createdAt: 123 } });
+    const session = prepareSession(fixture.ctx.sessions, SessionId('pending'), { createdAt: 123 });
     writer = await fixture.ctx.sessionPersistence.create(session.header);
     assert((await fixture.ctx.sessionPersistence.stat(session.id)).header);
     assert.equal(await other.sessionPersistence.stat(session.id), undefined);

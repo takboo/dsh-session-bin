@@ -23,7 +23,7 @@ const lockIdentitySchema = nodeIdentitySchema.extend({ size: z.literal('0'), nli
 const windowsLockSchema = z.object({ kind: z.literal('win32-semaphore'), name: z.string().min(1) }).strict();
 const nativeLockSchema = z.union([lockIdentitySchema, windowsLockSchema]);
 const headerIdentitySchema = z.object({ id: z.string().min(1), createdAt: z.number().int().nonnegative(), cwd: z.string().nullable(),
-  parentSession: z.string().nullable(), origin: z.literal('subagent').nullable(), isSeeded: z.boolean(),
+  parentSession: z.string().nullable(), origin: z.enum(['subagent', 'side', 'rewind']).nullable(), isSeeded: z.boolean(),
   delegationDepth: z.number().int().nonnegative(), agentPreset: z.string().nullable() }).strict();
 const fileRowSchema = z.object({ resourceId: z.string().min(1), kind: z.enum(['generation', 'staging']),
   formatVersion: z.number().int().min(0).max(4), compression: z.enum(['none', 'zstd']),
@@ -82,7 +82,10 @@ function lockIdentity(stat: BigIntStats) {
   if (identity.size !== '0') refuse('jsonl/lock-invalid', 'The existing stable lock must contain no session content.');
   return lockIdentitySchema.parse({ ...nodeIdentity(stat), size: '0', nlink: '1' });
 }
-function headerIdentity(header: { id: string; createdAt: number; cwd?: string; parentSession?: string; origin?: 'subagent'; isSeeded: boolean; delegationDepth?: number; agentPreset?: string }): HeaderIdentity {
+function headerIdentity(header: {
+  id: string; createdAt: number; cwd?: string; parentSession?: string; origin?: SessionHeader['origin'];
+  isSeeded: boolean; delegationDepth?: number; agentPreset?: string;
+}): HeaderIdentity {
   return headerIdentitySchema.parse({ id: header.id, createdAt: header.createdAt, cwd: header.cwd ?? null,
     parentSession: header.parentSession ?? null, origin: header.origin ?? null, isSeeded: header.isSeeded,
     delegationDepth: header.delegationDepth ?? 0, agentPreset: header.agentPreset ?? null });

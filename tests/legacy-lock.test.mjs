@@ -7,14 +7,14 @@ import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { openNativeDeletionFixture } from './helpers/native-deletion-fixture.mjs';
 import { NativeJsonlFiles } from '../dist/index.js';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session';
 import { createScratch, openFixture, transcript } from './helpers/fixture.mjs';
 import { sessionBinPlugin, retainedLockEntries, assertCrashExit } from './helpers/platform-fixture.mjs';
 
 async function legacyFixture(compression, { permanentDeletion = true } = {}) {
   const root = await createScratch('legacy-lock-');
   const f = await openFixture(root, { plugin: false, compression });
-  const header = f.ctx.sessions.prepare(SessionId('historical'), { meta: { createdAt: 123 } }).header;
+  const header = buildSessionHeader(SessionId('historical'), { createdAt: 123 });
   const directory = join(root, 'logs', '_no-cwd', 'historical');
   await mkdir(directory, { recursive: true });
   // An independently written V0 artifact: no writer-open, migration or lock.

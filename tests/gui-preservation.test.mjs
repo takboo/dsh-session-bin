@@ -52,7 +52,8 @@ test('physical snapshots retain identities and seed bytes; refused deletion perm
 });
 test('the live-host snapshot reader uses public read access and does not acquire writer ownership', async () => {
   const { Context } = await import('@deepseek-ai/cordis');
-  const { SessionStore, SessionId } = await import('@deepseek-ai/dsh-session');
+  const { buildSessionHeader, SessionId } = await import('@deepseek-ai/dsh-session');
+  const { SessionStore } = await import('@deepseek-ai/dsh-session-store');
   const Jsonl = await import('@deepseek-ai/dsh-session-persistence-jsonl');
   const { createScratch } = await import('./helpers/fixture.mjs');
   const { openTranscriptReader } = await import('../scripts/verify-gui.mjs');
@@ -63,8 +64,8 @@ test('the live-host snapshot reader uses public read access and does not acquire
   try {
     await ctx.plugin(SessionStore);
     await ctx.plugin(Jsonl, { root: paths.sessions, compression: 'zstd' });
-    const session = ctx.sessions.prepare(SessionId('quiet'), { meta: { cwd: root, createdAt: 1 } });
-    writer = await ctx.sessionPersistence.create(session.header);
+    const header = buildSessionHeader(SessionId('quiet'), { cwd: root, createdAt: 1 });
+    writer = await ctx.sessionPersistence.create(header);
     await writer.append([{ type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } }]); await writer.flush();
     reader = await openTranscriptReader(paths);
     const handle = await reader.ctx.sessionPersistence.open(SessionId('quiet'), 'read');

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import * as product from '../dist/index.js';
 import { openNativeDeletionFixture } from './helpers/native-deletion-fixture.mjs';
-import { createScratch, openFixture, transcript } from './helpers/fixture.mjs';
+import { createScratch, openFixture, prepareSession, transcript } from './helpers/fixture.mjs';
 import { assertStableSessionLock, retainedLockEntries, sessionBinPlugin } from './helpers/platform-fixture.mjs';
 
 test('startup captures a query provider that becomes ready while the owner journal opens', { timeout: 20000 }, async () => {
@@ -103,7 +103,7 @@ test('same SDK instance reactivation can continue a trusted fenced native deleti
     assert.equal((await next.getPurgeOperation(plan.operationId)).result.status, 'success');
     assert.equal(await fixture.ctx.sessionPersistence.stat(SessionId('quiet')), undefined);
     assert.throws(() => stalePrepare(SessionId('quiet')));
-    assert(fixture.ctx.sessions.prepare(SessionId('fresh-after-handoff')));
+    assert(prepareSession(fixture.ctx.sessions, SessionId('fresh-after-handoff')));
   } finally { await fiber?.dispose(); await fixture.close(); }
 });
 

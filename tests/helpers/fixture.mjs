@@ -6,7 +6,9 @@ import { Context } from '@deepseek-ai/cordis';
 import Storage from '@deepseek-ai/dsh-storage';
 import * as storageJson from '@deepseek-ai/dsh-storage-json';
 import * as storageDomain from '@deepseek-ai/dsh-storage-domain';
-import { SessionStore, SessionId } from '@deepseek-ai/dsh-session';
+import { buildSessionHeader, checkSessionLog, SessionId } from '@deepseek-ai/dsh-session';
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
+import { SessionStore } from '@deepseek-ai/dsh-session-store';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace';
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry';
@@ -15,6 +17,17 @@ import { sessionBinPlugin } from './platform-fixture.mjs';
 
 export const workspaceRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const ids = ['quiet', 'sibling', 'native-only', 'active', 'ungrouped', 'race', 'missing-later'];
+
+// Lifecycle fixtures need an unentered session with an empty event log.
+export function prepareSession(sessions, id, meta) {
+  const header = buildSessionHeader(id, meta);
+  const log = checkSessionLog(id, header, [], 0, 'snapshot');
+  const unregisteredStates = {
+    getState: () => undefined,
+    getStates: data => ({ asOfSeq: data.seq - 1, states: {}, meta: {} }),
+  };
+  return sessions.prepare(new ArraySessionData(log, unregisteredStates), { mode: 'create' });
+}
 
 export async function createScratch(prefix = 'lifecycle-') {
   const parent = join(workspaceRoot, '.local', 'lifecycle');
@@ -59,10 +72,10 @@ export async function openFixture(root, { seed = false, plugin = true, observe =
     await mount(Jsonl, { root: join(root, 'logs'), compression });
     if (seed) {
       for (const [index, rawId] of ids.entries()) {
-        const session = ctx.sessions.prepare(SessionId(rawId), { meta: {
+        const header = buildSessionHeader(SessionId(rawId), {
           ...(rawId === 'ungrouped' ? {} : { cwd: join(root, 'workspace') }), createdAt: 10000 - index,
-        } });
-        const handle = await ctx.sessionPersistence.create(session.header);
+        });
+        const handle = await ctx.sessionPersistence.create(header);
         try {
           await handle.append([
             { type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } },

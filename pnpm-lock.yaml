@@ -90,12 +90,18 @@ importers:
       '@deepseek-ai/dsh-session':
         specifier: 0.4.0-alpha.1
         version: 0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-llm@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)))
+      '@deepseek-ai/dsh-session-data':
+        specifier: 0.4.0-alpha.1
+        version: 0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-session@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-llm@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0))))
       '@deepseek-ai/dsh-session-persistence':
         specifier: 0.4.0-alpha.1
         version: 0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-session@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-llm@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0))))(@deepseek-ai/dsh-timeout@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0))
       '@deepseek-ai/dsh-session-persistence-jsonl':
         specifier: 0.4.0-alpha.1
         version: 0.4.0-alpha.1(133d82a6317c5dba250506a6725ad668)
+      '@deepseek-ai/dsh-session-store':
+        specifier: 0.4.0-alpha.1
+        version: 0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-session-data@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-session@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-llm@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)))))(@deepseek-ai/dsh-session@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-llm@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0))))
       '@deepseek-ai/dsh-storage':
         specifier: 0.4.0-alpha.1
         version: 0.4.0-alpha.1(@deepseek-ai/cordis@4.1.0)

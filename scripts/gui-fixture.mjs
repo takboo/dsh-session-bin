@@ -13,10 +13,10 @@ export const fixtureWorkspaces = { primary: 'GUI 主工作区', secondary: 'GUI 
 
 export async function openSdkFixture(paths, seed = false, sdkRequire = createRequire(import.meta.url)) {
   const load = name => import(pathToFileURL(sdkRequire.resolve(name)).href);
-  const [{ Context }, { default: Storage }, storageJson, storageDomain, { SessionStore, SessionId },
+  const [{ Context }, { default: Storage }, storageJson, storageDomain, { buildSessionHeader, SessionId }, { SessionStore },
     Jsonl, { WorkspaceRegistry }] = await Promise.all([
     '@deepseek-ai/cordis', '@deepseek-ai/dsh-storage', '@deepseek-ai/dsh-storage-json',
-    '@deepseek-ai/dsh-storage-domain', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-persistence-jsonl',
+    '@deepseek-ai/dsh-storage-domain', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-persistence-jsonl',
     '@deepseek-ai/dsh-workspace',
   ].map(load));
   const ctx = new Context();
@@ -50,10 +50,10 @@ export async function openSdkFixture(paths, seed = false, sdkRequire = createReq
       ctx.sessionProjections.register(title.titleProjectionDefinition);
       await mount(cache.default, { writeEveryEvents: 200, writeIntervalMs: 5000 });
       for (const [index, fixture] of fixtures.entries()) {
-        const session = ctx.sessions.prepare(SessionId(fixture.id), {
-          meta: { cwd: paths[fixture.workspace], createdAt: Date.now() - index * 1000 },
+        const header = buildSessionHeader(SessionId(fixture.id), {
+          cwd: paths[fixture.workspace], createdAt: Date.now() - index * 1000,
         });
-        const handle = await ctx.sessionPersistence.create(session.header);
+        const handle = await ctx.sessionPersistence.create(header);
         try {
           // Native session-list metadata treats a log without turn/start as a
           // provisional blank. A completed fixture turn makes its row/menu real;
