@@ -1288,8 +1288,8 @@ async function main() {
   await access(join(frontend, 'dist', 'index.html'));
   const browserSelection = await discoverBrowserExecutable({ fallbackExecutable: chromium.executablePath() });
   const executable = browserSelection.path;
-  // Chromium singleton sockets on Linux and macOS must fit sockaddr_un even in long CI workspaces.
-  const browserTmp = process.platform === 'win32' ? paths.tmp : await mkdtemp('/tmp/dsh-gui-');
+  // Linux singleton sockets must fit sockaddr_un even in long CI workspaces.
+  const browserTmp = process.platform === 'linux' ? await mkdtemp('/tmp/dsh-gui-') : paths.tmp;
   const browserEnvironment = { ...environment, TMPDIR: browserTmp, TMP: browserTmp, TEMP: browserTmp };
   const browserConsole = [];
   const pageErrors = [];
@@ -1342,6 +1342,9 @@ async function main() {
     report.hostLaunches.push({ stage: 'installed-host', cli, shutdownDelivery: host.shutdownDelivery });
     report.url = host.cleanUrl;
     browserContext = await chromium.launchPersistentContext(paths.browser, {
+      // Keep DevTools traffic off the small macOS pipe during the deliberate
+      // controller stall. Chromium chooses a fresh loopback port for this profile.
+      cdpPort: process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' ? 0 : undefined,
       executablePath: executable, headless: true, locale: browserLocale, viewport: { width: 1440, height: 900 },
       colorScheme: 'light', reducedMotion: 'reduce', env: browserEnvironment,
       args: ['--no-proxy-server', '--disable-breakpad', '--disable-crash-reporter'],
