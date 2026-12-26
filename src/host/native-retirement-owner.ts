@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain';
 import type { Domain } from '@deepseek-ai/dsh-storage-domain';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { SessionId, type SessionHeader } from '@deepseek-ai/dsh-session';
 import { z } from 'zod';
 import { nativePlatformCandidate, nativePlatformVerified, nativeRuntimeCandidate } from './platform-files.js';
 import { legacyDurableHostContract, nativeRetirementSdkFingerprint } from './native-retirement-sdk.js';
@@ -33,6 +33,9 @@ const witnessSchema = z.object({ schemaVersion: z.literal(1), lifecycle: lifecyc
   if (value.lifecycle.sessionId !== value.inventory.sessionId || value.lifecycle.sessionId !== value.metadata.sessionId) {
     ctx.addIssue({ code: 'custom', message: 'Native witness resources differ from its exact lifecycle.' });
   }
+  if (value.inventory.header.origin !== null) {
+    ctx.addIssue({ code: 'custom', message: 'Only ordinary sessions may have a retirement witness.' });
+  }
 });
 export const nativeRetirementDomainSpec = defineDomain({ name: 'session_bin_jsonl_resources', version: 1, layout: 'single',
   global: { schema: z.object({ schemaVersion: z.literal(1), storeId: z.uuid().nullable(), root: z.string().nullable(), fingerprint: z.string().nullable() }).strict(),
@@ -45,9 +48,14 @@ type Scope = { witness: Witness; inventory: NativeJsonlInventory; metadata: Nati
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const metadataRevision = (value: NativeMetadataSnapshot) => hash({ sessionId: value.sessionId, global: value.global,
-  workspaces: value.workspaces.map(item => ({ workspaceId: item.workspaceId, path: item.record.path })).sort((a, b) => a.workspaceId.localeCompare(b.workspaceId)),
+  workspaces: value.workspaces.map(({ workspaceId, record }) => ({ workspaceId, defaultEnvironmentId: record.defaultEnvironmentId }))
+    .sort((a, b) => a.workspaceId.localeCompare(b.workspaceId)),
   cache: value.cache, queryProvider: value.queryProvider, queryPath: value.queryPath });
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+function originRefusal(origin: SessionHeader['origin']): string | null {
+  if (origin === undefined) return null;
+  return origin === 'subagent' ? 'native/subagent-unsupported' : 'native/origin-unsupported';
+}
 function known(error: unknown): string | null {
   if (error instanceof NativeJsonlRefusal || error instanceof NativeMetadataRefusal) return error.code;
   if (error instanceof NativeAdmissionError) return 'native/session-busy';
@@ -68,6 +76,7 @@ async function metadataServicesReady(ctx: Context): Promise<boolean> {
 export interface NativeRetirementOptions {
   /** Independent composition qualification, used by isolated candidate-platform fixtures.
    * The production Service never takes this callback from Host configuration. */
+  candidateSdkQualification?: () => boolean;
   platformQualification?: (runtime: { platform: NodeJS.Platform; arch: string; node: string }) => boolean;
   checkpoint?: RetirementOwnerCoordinatorOptions['checkpoint'];
   canAdvance?: RetirementOwnerCoordinatorOptions['canAdvance'];
@@ -118,7 +127,7 @@ export class NativeRetirementOwner implements SessionRetirementOwnerV1 {
     if (!nativePlatformVerified() && !options.platformQualification?.({
       platform: process.platform, arch: process.arch, node: process.versions.node,
     })) return;
-    const fingerprint = await nativeRetirementSdkFingerprint();
+    const fingerprint = await nativeRetirementSdkFingerprint(options.candidateSdkQualification);
     if (fingerprint === null) return;
     if (!await metadataServicesReady(ctx)) return;
     const files = await NativeJsonlFiles.open(ctx.sessionPersistence);
@@ -193,7 +202,8 @@ export class NativeRetirementOwner implements SessionRetirementOwnerV1 {
         await this.metadata.capture(id);
         const snapshot = await this.provider.stat(id);
         if (!snapshot) return 'session-not-found';
-        if (snapshot.header.origin === 'subagent') return 'native/subagent-unsupported';
+        const refusal = originRefusal(snapshot.header.origin);
+        if (refusal) return refusal;
         // Only explicit eligibility preparation can establish first-time legacy
         // coordination. A durable witness must never have its lock recreated.
         if (!this.witness(id)) await this.files.prepareLegacyLock(id, snapshot.header);
@@ -215,7 +225,8 @@ export class NativeRetirementOwner implements SessionRetirementOwnerV1 {
       const busy = this.provider.busyReason(id); if (busy) throw retirementOwnerRefusal(busy);
       const snapshot = await this.provider.stat(id);
       if (!snapshot) return null;
-      if (snapshot.header.origin === 'subagent') throw retirementOwnerRefusal('native/subagent-unsupported');
+      const refusal = originRefusal(snapshot.header.origin);
+      if (refusal) throw retirementOwnerRefusal(refusal);
       const initial = await this.files.inspect(id, snapshot.header);
       lease = await this.files.acquire(initial);
       const inventory = await this.files.current(initial);

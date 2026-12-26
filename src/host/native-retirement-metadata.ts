@@ -111,12 +111,11 @@ export class NativeMetadataAdapter {
     const query = this.get(ctx, 'sessionQuery');
     const controller = this.get(ctx, 'sessionController');
     if (!workspace || !sessions || workspace.constructor.name !== 'WorkspaceRegistry' || sessions.constructor.name !== 'SessionStore'
-      || !methods(workspace, ['list', 'requireTable', 'requireState', 'setState', 'enqueueOperation', 'indexHeader', 'readSessionHeader'])
-      || ![workspace.headers, workspace.sessionPaths, workspace.invalidSessionPaths].every(map => map instanceof Map)
-      || !(workspace.missingSessionPaths instanceof Set)
+      || !methods(workspace, ['list', 'requireTable', 'requireState', 'setState', 'enqueueOperation', 'indexHeaders', 'readSessionHeader'])
+      || !(workspace.headers instanceof Map)
       || !methods(sessions, ['get', 'prepare', 'enter', 'announce'])) return undefined;
     if (cache && (cache.constructor.name !== 'SessionProjectionCache' || !(cache.dirty instanceof Map)
-      || !methods(cache, ['put', 'requireTable', 'write', 'coldSnapshot', 'hydratePrepared', 'cachedSnapshot', 'cachedPredecessorTitle']))) return undefined;
+      || !methods(cache, ['put', 'requireTable', 'write', 'checkpointRowsFor', 'checkpointRowsForHeader']))) return undefined;
     if (cache) {
       const table = cache.requireTable(); const domain = ctx.storageDomain.get('session_projcache') as unknown as ObjectPort | undefined;
       if (table?.constructor.name !== 'KvTableImpl' || table.tableName !== 'sessions' || !(table.records instanceof Map)
@@ -132,8 +131,8 @@ export class NativeMetadataAdapter {
         && query._db === undefined && query._ready === undefined;
       if (query.constructor.name !== 'SqliteSessionQueryEngine' || (!enabled && !disabledMemory)
         || typeof query.config?.path !== 'string'
-        || !methods(query, ['searchSessions', 'listSessions', 'observeSession', 'inspectSession', '_serialized']) || !(query._observations?.cache instanceof Map)
-        || !methods(query._observations, ['read', 'inspect', 'store'])) return undefined;
+        || !methods(query, ['searchSessions', 'listSessions', 'observeSession', '_serialized']) || !(query._observations?.cache instanceof Map)
+        || !methods(query._observations, ['read', 'store'])) return undefined;
     }
     if (controller && (controller.constructor.name !== 'SessionController'
       || controller.historyController?.constructor.name !== 'HistoryController'
@@ -417,8 +416,8 @@ export class NativeMetadataAdapter {
     for (const [workspaceId, raw] of this.workspace.requireTable().entries()) {
       const record = workspaceRecord.parse(raw);
       if (!record.sessionIds.some(id => id === sessionId)) continue;
-      if (record.sessionIds.some(id => id !== sessionId && this.workspace.sessionPaths.get(id) !== record.path
-        && !this.workspace.missingSessionPaths.has(id))) {
+      // Workspace.mutate filters all members against the 0.4 header index.
+      if (record.sessionIds.some(id => id !== sessionId && !this.workspace.headers.has(id))) {
         this.refuse('native/workspace-pruning-required', 'Target removal would prune an unrelated Workspace candidate.');
       }
       workspaces.push({ workspaceId, record });
@@ -492,9 +491,10 @@ export class NativeMetadataAdapter {
         if (id !== undefined) this.assert(id);
         return original(next);
       });
-      this.wrap(this.workspace, 'indexHeader', original => (header: ObjectPort) => this.tracked(header.id, async () => {
-        const result = await original(header); this.assert(header.id); return result;
-      }));
+      this.wrap(this.workspace, 'indexHeaders', original => (headers: ObjectPort[]) => {
+        for (const header of headers) this.assert(header.id);
+        return original(headers);
+      });
       this.wrap(this.workspace, 'readSessionHeader', original => (id: string) => this.tracked(id, async () => {
         const result = await original(id); this.assert(id); return result;
       }));
@@ -502,19 +502,19 @@ export class NativeMetadataAdapter {
       for (const name of ['create', 'initializeDefault']) this.wrap(this.workspace, name, original => async (...args: unknown[]) => {
         const entity = await original(...args); if (entity) this.guardEntity(entity); return entity;
       });
-      this.wrap(this.sessions, 'prepare', original => (id: string | undefined, ...args: unknown[]) => {
-        if (id !== undefined) this.assert(id);
-        const session = original(id, ...args); this.assert(session.id); return session;
+      this.wrap(this.sessions, 'prepare', original => (data: ObjectPort, ...args: unknown[]) => {
+        this.assert(data.header.id);
+        const session = original(data, ...args); this.assert(session.id); return session;
       });
       for (const name of ['enter', 'announce']) this.wrap(this.sessions, name, original => (session: ObjectPort) => {
         this.assert(session.id); return original(session);
       });
       if (this.cache) {
         this.wrap(this.cache, 'put', original => (id: string, ...args: unknown[]) => this.tracked(id, async () => original(id, ...args)));
-        for (const name of ['cachedSnapshot', 'cachedPredecessorTitle', 'coldSnapshot']) this.wrap(this.cache, name,
+        this.wrap(this.cache, 'checkpointRowsForHeader',
           original => (header: ObjectPort, ...args: unknown[]) => { this.assert(header.id); return original(header, ...args); });
-        this.wrap(this.cache, 'hydratePrepared', original => (session: ObjectPort, ...args: unknown[]) => {
-          this.assert(session.id); return original(session, ...args);
+        this.wrap(this.cache, 'checkpointRowsFor', original => (data: ObjectPort, ...args: unknown[]) => {
+          this.assert(data.header.id); return original(data, ...args);
         });
       }
       if (this.query) {
@@ -525,12 +525,6 @@ export class NativeMetadataAdapter {
           try { this.assert(id); return this.guardedObservation(id, observation); }
           catch (error) { observation[Symbol.dispose](); throw error; }
         }));
-        // The SDK's detached getter acquires its lease without going through read().
-        this.wrap(this.query._observations, 'inspect', original => (id: string, read: Method, signal?: AbortSignal) =>
-          this.tracked(id, () => original(id, (session: ObjectPort) => {
-            this.assert(id);
-            return read(session);
-          }, signal)));
         this.wrap(this.query._observations, 'store', original => (id: string, ...args: unknown[]) => { this.assert(id); return original(id, ...args); });
         for (const name of ['readSession', 'readTitle', 'readTitleSnapshot', 'listEvents', 'filterEvents', 'readSurface', 'traceSession']) {
           if (typeof this.query[name] === 'function') this.wrap(this.query, name, original => (id: string, ...args: unknown[]) =>
@@ -556,7 +550,7 @@ export class NativeMetadataAdapter {
             return this.tracked(id, async () => {
               const handle = await original(options, ...args);
               if (this.activationTarget.getStore() === id && options.parentAgent === undefined
-                && handle.agent.id === id && handle.agent.session.header.origin !== 'subagent'
+                && handle.agent.id === id && handle.agent.session.header.origin === undefined
                 && typeof handle.dispose === 'function') this.apiHandles.set(id, handle);
               return handle;
             });
@@ -631,13 +625,13 @@ export class NativeMetadataAdapter {
     return this.admission.bypass(id, async () => {
       if (!await this.eraseCache(snapshot.cache, id, expected, request)) return false;
       this.query?._observations.cache.delete(id);
-      const frozenIds = new Set(snapshot.workspaces.map(item => item.workspaceId));
+      const environments = new Map(snapshot.workspaces.map(({ workspaceId, record }) => [workspaceId, record.defaultEnvironmentId]));
       const convergeWorkspace = async () => {
         for (const [workspaceId, raw] of this.workspace.requireTable().entries()) {
           const record = workspaceRecord.parse(raw);
           if (!record.sessionIds.some(sessionId => sessionId === id)) continue;
-          if (!frozenIds.has(workspaceId) || record.sessionIds.some(other => other !== id
-            && this.workspace.sessionPaths.get(other) !== record.path && !this.workspace.missingSessionPaths.has(other))) return false;
+          if (environments.get(workspaceId) !== record.defaultEnvironmentId
+            || record.sessionIds.some(other => other !== id && !this.workspace.headers.has(other))) return false;
           const entity = this.workspace.get(workspaceId);
           if (!entity) throw new Error('Native Workspace account lost its runtime entity.');
           await entity.detachSession(id);
@@ -648,8 +642,7 @@ export class NativeMetadataAdapter {
             archivedSessionIds: state.archivedSessionIds.filter(other => other !== id),
             pinnedSessionIds: state.pinnedSessionIds.filter(other => other !== id) });
         }
-        this.workspace.headers.delete(id); this.workspace.sessionPaths.delete(id); this.workspace.invalidSessionPaths.delete(id);
-        this.workspace.missingSessionPaths.delete(id);
+        this.workspace.headers.delete(id);
         return true;
       };
       if (!await this.workspace.enqueueOperation(convergeWorkspace)) return false;

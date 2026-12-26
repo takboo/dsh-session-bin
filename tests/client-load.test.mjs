@@ -10,14 +10,12 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import ReactDOM from 'react-dom';
 import * as ReactDOMClient from 'react-dom/client';
 import * as cordis from '@deepseek-ai/cordis';
-import * as slots from '@deepseek-ai/dsh-client-ui-slots';
 import * as stores from '@deepseek-ai/dsh-client-store';
 import { Loader } from '@deepseek-ai/cordis-plugin-loader';
-import { build } from 'esbuild';
+import { nativeSeed } from './helpers/primitives.mjs';
 import { JSDOM } from 'jsdom';
 import { openRemoteFixture, within } from './helpers/remote-fixture.mjs';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { workspaceRoot } from './helpers/fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const MODULES = '@deepseek-ai/dsh-client-modules';
@@ -29,38 +27,10 @@ const panelId = 'dsh-session-bin.panel';
 const seats = ['main', 'sidebar.panellist', 'shell.overlay'];
 const menuSeat = 'sidebar.workspaces.session.menu.item';
 
-/** Build one actual npm primitive seed, retaining platform React identity.
- * Native CSS is deliberately discarded: this tier verifies code/lifecycle,
- * not native visual styling, layout, or accessibility.
- */
 function browserEntry(id) {
   const meta = require(`${id}/package.json`);
   const entry = meta.exports['./client'];
   return join(dirname(require.resolve(`${id}/package.json`)), typeof entry === 'string' ? entry : entry.default);
-}
-
-async function nativeSeed(context, seed) {
-  const result = await build({
-    absWorkingDir: workspaceRoot,
-    stdin: { contents: `export { IconTrashOutlineRegular, IconRefreshOutlineRegular, Button, Input, Checkbox, Toast, Modal } from '${PRIMITIVES}';`,
-      resolveDir: workspaceRoot, sourcefile: 'artifact-platform-primitives.js' },
-    bundle: true, write: false, format: 'cjs', platform: 'browser', target: 'es2022',
-    external: Object.keys(seed),
-    plugins: [{ name: 'discard-native-css', setup(builder) {
-      builder.onLoad({ filter: /\.css$/ }, () => ({ contents: 'export default {};', loader: 'js' }));
-    } }],
-    logLevel: 'silent',
-  });
-  context.__artifactRequire = request => {
-    assert(Object.hasOwn(seed, request), `unexpected native seed request ${request}`);
-    return seed[request];
-  };
-  const script = result.outputFiles.find(file => file.path.endsWith('.js')) ?? result.outputFiles[0];
-  const code = `(function(require) { var module = { exports: {} }; var exports = module.exports;\n${script.text}\nreturn module.exports; })(__artifactRequire)`;
-  const primitives = new vm.Script(code, { filename: 'artifact-platform-primitives.js' }).runInContext(context);
-  delete context.__artifactRequire;
-  assert(primitives.IconTrashOutlineRegular, 'the official icon export must exist in the shared native seed');
-  return primitives;
 }
 
 async function modelReady(model, signal) {
@@ -104,7 +74,6 @@ test('the built lazy Client factory registers real components and cleans up ever
       const seed = {
         react: React, 'react/jsx-runtime': jsxRuntime, 'react-dom': ReactDOM, 'react-dom/client': ReactDOMClient,
         '@deepseek-ai/cordis': cordis,
-        '@deepseek-ai/dsh-client-ui-slots': slots,
         '@deepseek-ai/dsh-client-store': stores,
       };
       seed[PRIMITIVES] = await nativeSeed(context, seed);
@@ -116,6 +85,7 @@ test('the built lazy Client factory registers real components and cleans up ever
       assert.equal(registration.id, MODULES);
       const bootstrap = registration.factory(request => { throw new Error(`unexpected bootstrap request ${request}`); });
       const sourcePaths = {
+        '@deepseek-ai/dsh-client-ui-slots': browserEntry('@deepseek-ai/dsh-client-ui-slots'),
         [RENDERER]: browserEntry(RENDERER),
         [LOCALE]: browserEntry(LOCALE),
         [PRODUCT]: new URL('../dist/client.js', import.meta.url),
@@ -125,7 +95,7 @@ test('the built lazy Client factory registers real components and cleans up ever
         batches: entries.map(entry => ({ phase: 'application', url: entry.url, rev: entry.rev, entries: [entry.id] })) };
       const requests = [];
       const modules = bootstrap.createClientModuleSystem(facade, { id: MODULES, exports: bootstrap }, {
-        boot, staticModules: seed,
+        boot, staticModules: Object.entries(seed).map(([id, value]) => ({ id, factory: () => value })),
         async loadBundle(url) {
           const entry = entries.find(candidate => candidate.url === url);
           assert(entry, `unexpected artifact bundle request ${url}`);
@@ -138,6 +108,8 @@ test('the built lazy Client factory registers real components and cleans up ever
       assert.equal(await modules.import(PRIMITIVES), seed[PRIMITIVES]);
       await fixture.client.plugin(Loader);
       fixture.client.loader.internal = modules;
+      await fixture.client.plugin(bootstrap);
+      await modules.import('@deepseek-ai/dsh-client-ui-slots');
       const renderer = await modules.import(RENDERER);
       await fixture.client.plugin(renderer);
       assert(fixture.client.slots instanceof renderer.SlotRegistry);

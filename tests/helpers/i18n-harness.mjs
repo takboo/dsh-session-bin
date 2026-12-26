@@ -1,3 +1,4 @@
+import { nativeSeed } from './primitives.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -29,7 +30,7 @@ function mutable(value) {
  */
 export async function createI18nHarness() {
   const dom = new JSDOM('<!doctype html><html><head></head><body><main id="test-root"></main></body></html>', {
-    url: 'http://i18n.fixture.invalid/', pretendToBeVisual: true,
+    url: 'http://i18n.fixture.invalid/', pretendToBeVisual: true, runScripts: 'outside-only',
   });
   const saved = new Map();
   const globals = { window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
@@ -65,7 +66,7 @@ export async function createI18nHarness() {
     }, module, module.exports);
     return module.exports;
   };
-  const primitives = await bundle("export { Button, Checkbox, Input, Toast, Modal, IconTrashOutlineRegular, IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';", 'i18n-native-seed.js');
+  const primitives = await nativeSeed(dom.getInternalVMContext(), { ...seeds, '@deepseek-ai/dsh-client-store': stores });
   const components = await bundle("export * from './src/client/components.tsx'; export * from './src/client/locales.ts';", 'i18n-components.tsx', {
     '@deepseek-ai/dsh-client-ui-primitives': primitives,
   });
@@ -76,7 +77,7 @@ export async function createI18nHarness() {
   });
   const localeExports = registration.factory(request => {
     if (request === '@deepseek-ai/dsh-client-store') return stores;
-    if (request === '@deepseek-ai/dsh-client-ui-primitives') return primitives;
+    if (request === '@deepseek-ai/dsh-client-ui-primitives/client') return primitives;
     assert(Object.hasOwn(seeds, request), `unexpected LocaleRuntime request ${request}`);
     return seeds[request];
   });

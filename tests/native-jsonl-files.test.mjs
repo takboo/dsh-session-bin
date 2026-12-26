@@ -5,7 +5,7 @@ import { mkdir, writeFile, readFile, readdir, lstat, link, symlink, open as open
 import { join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { zstdCompressSync } from 'node:zlib';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session';
 import { NativeJsonlFiles, nativeJsonlInventorySchema, nativeJsonlFileSchema } from '../dist/index.js';
 import { createScratch, openFixture, transcript } from './helpers/fixture.mjs';
 import { assertStableSessionLock, retainedLockEntries } from './helpers/platform-fixture.mjs';
@@ -44,6 +44,16 @@ async function writerProbe(fixture) {
     return reply;
   } finally { clearTimeout(deadline); if (worker.exitCode === null && worker.signalCode === null) { worker.kill('SIGKILL'); await once(worker, 'exit'); } }
 }
+
+test('JSONL header identity preserves known origins and rejects unknown origins', () => {
+  const schema = nativeJsonlInventorySchema.shape.header;
+  const header = { id: 'child', createdAt: 1, cwd: null, parentSession: 'source', isSeeded: false,
+    delegationDepth: 0, agentPreset: null };
+  for (const origin of [null, 'subagent', 'side', 'rewind']) {
+    assert.deepEqual(schema.parse({ ...header, origin }), { ...header, origin });
+  }
+  assert.equal(schema.safeParse({ ...header, origin: 'unknown' }).success, false);
+});
 
 for (const compression of ['none', 'zstd']) {
   test(`JSONL files inventory enumerates historical, current, materialization and migration staging without migrating (${compression})`, async t => {
@@ -233,7 +243,7 @@ test('JSONL coordination requires a POSIX stable lock but Windows admits only it
   const fixture = await openFixture(await createScratch('native-jsonl-no-lock-'), { plugin: false });
   let writer;
   try {
-    const header = fixture.ctx.sessions.prepare(SessionId('historical'), { meta: { createdAt: 123 } }).header;
+    const header = buildSessionHeader(SessionId('historical'), { createdAt: 123 });
     const directory = join(fixture.root, 'logs', '_no-cwd', 'historical');
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, 'session.v3.jsonl'), physicalHeader(header, 3));
@@ -305,8 +315,8 @@ test('JSONL exact inventory follows provider UTF-16 and dot-segment encoding wit
   try {
     const cwd = join(fixture.root, 'workspace', 'space:~\\unicode-\ud800');
     for (const id of ['.', '..', '../escape/~\ud800\u0000']) {
-      const session = fixture.ctx.sessions.prepare(SessionId(id), { meta: { cwd, createdAt: 123 } });
-      const writer = await fixture.ctx.sessionPersistence.create(session.header);
+      const header = buildSessionHeader(SessionId(id), { cwd, createdAt: 123 });
+      const writer = await fixture.ctx.sessionPersistence.create(header);
       try { await writer.flush(); } finally { await writer.close(); }
     }
     const files = await NativeJsonlFiles.open(fixture.ctx.sessionPersistence); assert(files);

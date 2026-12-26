@@ -6,7 +6,7 @@ import { archiveSession, panel, panelEntry, showAllSessions } from '../gui-archi
 import { fixtures, openSdkFixture } from '../gui-fixture.mjs';
 
 const ui = {
-  panel: 'Session Bin', entries: 'Archived conversations', search: 'Search archives',
+  globalPanels: 'Global panels', panel: 'Session Bin', entries: 'Archived conversations', search: 'Search archives',
   archive: 'Archive session', restore: 'Unarchive', viewOptions: 'View options',
   showArchived: 'All conversations (show archived)', flat: 'In one list',
 };

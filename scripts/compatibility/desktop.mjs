@@ -68,7 +68,7 @@ async function collect(label) {
 try {
   report.target = process.env.DSH_TARGET_JSON ? JSON.parse(process.env.DSH_TARGET_JSON) : (await discover({ manual: process.env.DSH_VERSION, local: true }))[0];
   report.version = report.target.version;
-  const currentProbe = process.argv.includes('--current-baseline') && report.version === baseline.engines.dsh;
+  const currentProbe = (process.env.GITHUB_EVENT_NAME === 'pull_request' || process.argv.includes('--current-baseline')) && report.version === baseline.engines.dsh;
   assert(currentProbe || compareVersions(report.version, baseline.engines.dsh) > 0, 'Desktop verification cannot downgrade the baseline');
   if (currentProbe) report.limits.push('Verifier rehearsal on the existing baseline; not evidence for a future Desktop release.');
   const desktop = validateDesktopTarget(report.target);
@@ -131,7 +131,7 @@ try {
   await command('normal-electron-loader', executable, [...preload, 'scripts/verify-package.mjs'], { env: electron });
   await command('normal-electron-gui', executable, ['--expose-internals', 'scripts/verify-gui-locales.mjs'], { env: electron });
   await collect('normal');
-  report.audit = await candidateOverlay({ workspace, baseline, targetVersion: report.version, output });
+  report.audit = await candidateOverlay({ workspace, targetVersion: report.version, output });
   await pnpm('candidate-build', ['run', 'build']);
   const carrier = { ...environment, DSH_SESSION_BIN_DESKTOP_APP: application };
   await pnpm('candidate-asar-suite', ['run', 'verify:desktop'], { env: carrier });

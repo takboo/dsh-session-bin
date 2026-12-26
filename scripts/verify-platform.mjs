@@ -4,12 +4,15 @@ import { configuredNodeVersion, configuredPackageManager } from './package-manag
 import { workflowError, workflowNotice } from './ci-diagnostics.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+const sdk = createRequire(import.meta.url)('@deepseek-ai/dsh/package.json').version;
+assert.equal(sdk, manifest.devDependencies['@deepseek-ai/dsh'], 'Platform verification requires the pinned SDK');
 assert.equal(process.versions.node, await configuredNodeVersion(root), 'Platform verification must use the configured Node build version.');
 assert(process.env.npm_execpath, 'Run platform verification through its configured mise/pnpm task.');
 assert(['win32', 'darwin', 'linux'].includes(process.platform), 'An actual supported OS runner is required.');
@@ -45,7 +48,7 @@ const final = await captureSources(root);
 const stable = baseline.sha256 === final.sha256;
 const filesystem = await filesystemEvidence(scratch);
 const report = { status: exitCode === 0 && stable ? 'passed' : 'failed', platform: process.platform, arch: process.arch,
-  node: process.versions.node, libuv: process.versions.uv, sdk: manifest.engines.dsh, packageVersion: manifest.version,
+  node: process.versions.node, libuv: process.versions.uv, sdk, declaredEngine: manifest.engines.dsh, packageVersion: manifest.version,
   filesystem, command: 'mise run verify:platform', exitCode, sourcesStable: stable, sourceSha256: baseline.sha256,
   scope: 'Actual OS kernel leases, frozen JSONL file erasure, resource owners, cache/SQLite, real process death and reopen, strict Remote/client regressions, and tarball loading on isolated sessions.',
   limits: 'The isolated composition qualifies an implemented candidate explicitly. This report alone does not enable production deletion or prove other architectures, filesystems, GUI/OS input methods, or power-loss durability.',

@@ -23,7 +23,7 @@ const lockIdentitySchema = nodeIdentitySchema.extend({ size: z.literal('0'), nli
 const windowsLockSchema = z.object({ kind: z.literal('win32-semaphore'), name: z.string().min(1) }).strict();
 const nativeLockSchema = z.union([lockIdentitySchema, windowsLockSchema]);
 const headerIdentitySchema = z.object({ id: z.string().min(1), createdAt: z.number().int().nonnegative(), cwd: z.string().nullable(),
-  parentSession: z.string().nullable(), origin: z.literal('subagent').nullable(), isSeeded: z.boolean(),
+  parentSession: z.string().nullable(), origin: z.enum(['subagent', 'side', 'rewind']).nullable(), isSeeded: z.boolean(),
   delegationDepth: z.number().int().nonnegative(), agentPreset: z.string().nullable() }).strict();
 const fileRowSchema = z.object({ resourceId: z.string().min(1), kind: z.enum(['generation', 'staging']),
   formatVersion: z.number().int().min(0).max(4), compression: z.enum(['none', 'zstd']),
@@ -82,7 +82,10 @@ function lockIdentity(stat: BigIntStats) {
   if (identity.size !== '0') refuse('jsonl/lock-invalid', 'The existing stable lock must contain no session content.');
   return lockIdentitySchema.parse({ ...nodeIdentity(stat), size: '0', nlink: '1' });
 }
-function headerIdentity(header: { id: string; createdAt: number; cwd?: string; parentSession?: string; origin?: 'subagent'; isSeeded: boolean; delegationDepth?: number; agentPreset?: string }): HeaderIdentity {
+function headerIdentity(header: {
+  id: string; createdAt: number; cwd?: string; parentSession?: string; origin?: SessionHeader['origin'];
+  isSeeded: boolean; delegationDepth?: number; agentPreset?: string;
+}): HeaderIdentity {
   return headerIdentitySchema.parse({ id: header.id, createdAt: header.createdAt, cwd: header.cwd ?? null,
     parentSession: header.parentSession ?? null, origin: header.origin ?? null, isSeeded: header.isSeeded,
     delegationDepth: header.delegationDepth ?? 0, agentPreset: header.agentPreset ?? null });
@@ -193,11 +196,11 @@ export class NativeJsonlFiles {
   static async open(provider: unknown): Promise<NativeJsonlFiles | undefined> {
     if (!nativePlatformCandidate()) return;
     if (!(provider instanceof SessionPersistence) || provider.constructor.name !== 'JsonlSessionPersistence'
-      || provider.name !== 'session-persistence-jsonl' || SESSION_FORMAT_VERSION !== 4) return;
+      || provider.name !== 'sessionPersistence' || SESSION_FORMAT_VERSION !== 4) return;
     // The pinned SDK keeps the concrete class private. Verify its complete official npm
     // implementation instead of accepting a provider by a class-name match.
     if (createHash('sha256').update(Function.prototype.toString.call(nativeServiceInstance(provider).constructor)).digest('hex')
-      !== '3b266ac3f592216e5967eedce615630e07024c68637fe9f86ba152419805c3f7') return;
+      !== 'f4fb9af62aa227af867be248efd5c268365d5ca69b9bcd804f27f734de8f270c') return;
     const internals = provider as unknown as { root?: unknown; compression?: unknown; config?: { root?: unknown; compression?: unknown } };
     const config = internals.config;
     if (typeof internals.root !== 'string' || !isAbsolute(internals.root)
@@ -206,7 +209,7 @@ export class NativeJsonlFiles {
       || (config.compression ?? 'zstd') !== internals.compression) return;
     const require = createRequire(import.meta.url);
     const metadata: unknown = require('@deepseek-ai/dsh-session-persistence-jsonl/package.json');
-    if ((metadata as { version?: unknown }).version !== '0.2.2-rc.3') return;
+    if ((metadata as { version?: unknown }).version !== '0.4.0-alpha.1') return;
     let root: string;
     try { root = await realpath(internals.root); }
     catch (error) { if (missing(error)) return; throw error; }

@@ -58,11 +58,13 @@ export async function discover({ manual = '', token, repo, local = false, pullRe
   const baseline = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).engines.dsh;
   const [registry, releases, feed, issues] = await Promise.all([
     request('https://registry.npmjs.org/@deepseek-ai%2Fdsh'),
-    pages('/repos/deepseek-ai/deepseek-harness/releases', token),
+    pullRequest ? [] : pages('/repos/deepseek-ai/deepseek-harness/releases', token),
     request(desktopFeed, { responseType: 'text' }),
     local ? [] : pages(`/repos/${assertRepository(repo)}/issues?state=all`, token),
   ]);
-  const normalized = manual.replace(/^dsh-v/, '');
+  // PRs exercise the declared SDK even when no newer release exists.
+  const normalized = pullRequest ? baseline : manual.replace(/^dsh-v/, '');
+  if (normalized) assert(compareVersions(normalized, baseline) >= 0, 'Cannot check a retired SDK');
   const targets = combineTargets(registry, releases, parseDesktopFeed(feed), baseline, normalized);
   for (const target of targets) if (target.release) {
     const commit = await request(`https://api.github.com/repos/deepseek-ai/deepseek-harness/commits/${encodeURIComponent(target.release.tag)}`, { token });
@@ -70,7 +72,7 @@ export async function discover({ manual = '', token, repo, local = false, pullRe
   }
   for (const target of targets) target.identity = digest({ version: target.version, npm: target.npm, release: target.release ?? null, desktop: target.desktop ?? null, commit: target.commit ?? null });
   const selected = selectChecks(targets, issues, { baseline, manual: normalized, pullRequest });
-  if (manual) assert.equal(selected.length, 1, 'Exact published target not found');
+  if (normalized) assert.equal(selected.length, 1, 'Exact published target not found');
   return selected;
 }
 async function main() {

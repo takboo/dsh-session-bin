@@ -2,7 +2,7 @@ import { openFixture } from './fixture.mjs';
 import { crashAt } from './platform-fixture.mjs';
 
 const [root] = process.argv.slice(2);
-const f = await openFixture(root, { legacy: false, compression: 'zstd' });
+const f = await openFixture(root, { legacy: false, candidateSdk: true, compression: 'zstd' });
 const files = f.ctx.get('sessionBin').nativeOwner.files;
 const rows = files.rows.bind(files);
 let reads = 0;

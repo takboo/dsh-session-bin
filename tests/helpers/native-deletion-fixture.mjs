@@ -1,3 +1,4 @@
+import { checkpointSession } from '../../scripts/gui-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -5,7 +6,7 @@ import { join } from 'node:path';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import * as product from '../../dist/index.js';
 import { openFixture } from './fixture.mjs';
-import { nativeOwnerOptions, sessionBinPlugin } from './platform-fixture.mjs';
+import { candidateNativeOwnerOptions, sessionBinPlugin } from './platform-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const base = createRequire(require.resolve('@deepseek-ai/dsh/package.json'));
@@ -26,9 +27,7 @@ export async function openNativeDeletionFixture(root, { seed = false, compressio
       : { path: join(root, 'native-query.sqlite'), openAt: 'startup' });
     if (seed) {
       for (const id of ['quiet', 'sibling']) {
-        const handle = await fixture.ctx.sessionPersistence.open(SessionId(id), 'read');
-        try { const log = await handle.read(); fixture.ctx.get('sessionProjectionCache').coldSnapshot(handle.header, handle.inheritedEventCount, log.events); }
-        finally { await handle.close(); }
+        await checkpointSession(fixture.ctx, SessionId(id));
       }
       // Join actual cache write chain and materialize actual SQLite documents.
       await fixture.ctx.get('sessionProjectionCache').requireTable().host.enqueue(async () => undefined);
@@ -36,14 +35,14 @@ export async function openNativeDeletionFixture(root, { seed = false, compressio
       await fixture.ctx.workspaceRegistry.archiveSession(SessionId('quiet'));
     }
     if (productService) {
-      productFiber = await fixture.mount(sessionBinPlugin(root), { coordinationDirectory: join(root, 'coordination') });
+      productFiber = await fixture.mount(sessionBinPlugin(root, { candidateSdk: true }), { coordinationDirectory: join(root, 'coordination') });
       module = fixture.ctx.get('sessionBin');
       nativeOwner = module.nativeOwner;
     } else {
       release = await product.acquireBinLease(join(root, 'coordination'));
       archiveDomain = await fixture.ctx.storageDomain.open(product.archiveDomainSpec);
       purgeDomain = await fixture.ctx.storageDomain.open(product.retirementDomainSpec);
-      nativeOwner = await product.NativeRetirementOwner.open(fixture.ctx, nativeOwnerOptions(root, ownerOptions)); assert(nativeOwner);
+      nativeOwner = await product.NativeRetirementOwner.open(fixture.ctx, candidateNativeOwnerOptions(root, ownerOptions)); assert(nativeOwner);
       const store = new product.DomainArchiveStore(archiveDomain);
       const retirementStore = new product.DomainRetirementStore(purgeDomain);
       module = new product.ArchiveModule(store, new product.DshBinPort(fixture.ctx), { retirement: {

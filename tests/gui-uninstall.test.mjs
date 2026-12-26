@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -50,12 +50,15 @@ test('failed commands retain diagnostics from both stdout and stderr with tokens
     && !error.message.includes('fixture-secret'));
 });
 
-test('public CLI add/remove fully exits in an isolated Web profile', {
-  timeout: 30000,
-}, async () => {
+const manifest = JSON.parse(await readFile(join(workspace, 'package.json'), 'utf8'));
+const sdk = require('@deepseek-ai/dsh/package.json').version;
+
+async function cliFixture(t) {
+  assert.equal(manifest.engines.dsh, sdk);
   const lifecycle = join(workspace, '.local', 'lifecycle');
   await mkdir(lifecycle, { recursive: true, mode: 0o700 });
   const root = await mkdtemp(join(lifecycle, 'gui-uninstall-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const home = join(root, 'dsh-home');
   const cwd = join(root, 'workspace');
   const tmp = join(root, 'tmp');
@@ -81,6 +84,9 @@ test('public CLI add/remove fully exits in an isolated Web profile', {
     npm_config_globalconfig: globalconfig,
     npm_config_cache: join(root, 'npm-cache'),
     npm_config_ignore_scripts: 'true',
+    // Keep the small tarball install and rollback from starting a worker per CPU.
+    PNPM_MAX_WORKERS: '1',
+    NODE_COMPILE_CACHE: join(lifecycle, 'node-compile-cache'),
     PNPM_CONFIG_IGNORE_SCRIPTS: 'true',
     PNPM_CONFIG_UPDATE_NOTIFIER: 'false',
     PNPM_CONFIG_USERCONFIG: userconfig,
@@ -89,25 +95,66 @@ test('public CLI add/remove fully exits in an isolated Web profile', {
   for (const key of ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'NPM_TOKEN', 'NODE_AUTH_TOKEN',
     'DSH_SNAPSHOT', 'DSH_WEB_URL', 'DSH_PROFILE', 'NODE_OPTIONS']) delete env[key];
 
-  try {
-    const pack = await configuredPackageManager(['exec', 'npm', 'pack', '--json', '--ignore-scripts', '--offline',
-      '--userconfig', userconfig, '--globalconfig', globalconfig, '--cache', join(root, 'npm-cache'), '--pack-destination', root]);
-    const packed = await runCommand(pack.file, pack.args, { cwd: workspace, env }, 'Packing the current CLI fixture');
+  const pack = await configuredPackageManager(['exec', 'npm', 'pack', '--json', '--ignore-scripts', '--offline',
+    '--userconfig', userconfig, '--globalconfig', globalconfig, '--cache', join(root, 'npm-cache'), '--pack-destination', root]);
+  const packAndAdd = async directory => {
+    const packed = await runCommand(pack.file, pack.args, { cwd: directory, env }, 'Packing the CLI fixture');
     const [metadata] = JSON.parse(packed.stdout);
     const tarball = join(root, metadata.filename);
-    const add = await runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball,
-      '--ignore-scripts', '--prefer-offline', `--store-dir=${store}`, `--cache-dir=${cache}`], { cwd, env });
-    assertCommandClosed(add, 'public plugin add');
-    const profilePath = join(home, 'profiles', 'web', 'package.json');
-    const installed = JSON.parse(await readFile(profilePath, 'utf8'));
-    assert(installed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
+    return runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'add', tarball,
+      '--ignore-scripts', '--prefer-offline', `--store-dir=${store}`, `--cache-dir=${cache}`],
+    { cwd, env });
+  };
+  return { root, home, cwd, env, packAndAdd };
+}
 
-    const remove = await runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'remove', '@takboo/dsh-session-bin',
-      `--store-dir=${store}`, `--cache-dir=${cache}`], { cwd, env });
-    assertCommandClosed(remove, 'public plugin remove');
-    const removed = JSON.parse(await readFile(profilePath, 'utf8'));
-    assert(!removed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
-  } finally {
-    await rm(root, { recursive: true, force: true });
+test('public CLI refuses a packed bundle with an incompatible engine', { timeout: 30000 }, async t => {
+  const { root, home, env, packAndAdd } = await cliFixture(t);
+  const incompatible = '0.2.2-rc.3';
+  assert.notEqual(sdk, incompatible);
+  const fixture = join(root, 'incompatible');
+  await mkdir(fixture);
+  for (const file of [...manifest.files, 'README.md']) {
+    await cp(join(workspace, file), join(fixture, file), { recursive: true });
   }
+  const negative = structuredClone(manifest);
+  negative.engines.dsh = incompatible;
+  assert.deepEqual(negative, { ...manifest, engines: { ...manifest.engines, dsh: incompatible } });
+  await writeFile(join(fixture, 'package.json'), JSON.stringify(negative));
+
+  // Tarball refusal runs pnpm add and rollback. Resolve the Web profile's
+  // dependency graph before timing the CLI, without touching its fresh profile.
+  const warmup = join(root, 'dependencies');
+  await mkdir(warmup);
+  await writeFile(join(warmup, 'package.json'), JSON.stringify({ private: true, dependencies: manifest.dependencies }));
+  await writeFile(join(warmup, 'pnpm-workspace.yaml'), 'packages: [.]\nnodeLinker: hoisted\nautoInstallPeers: false\n');
+  const install = await configuredPackageManager(['install', '--ignore-scripts', '--prefer-offline',
+    `--store-dir=${store}`, `--cache-dir=${cache}`]);
+  await runCommand(install.file, install.args, { cwd: warmup, env }, 'Resolving Web dependencies');
+
+  const rejected = await packAndAdd(fixture);
+  const diagnostics = JSON.stringify(rejected);
+  assert.equal(rejected.naturalClose, true, diagnostics);
+  assert.equal(rejected.exit.code, 1, diagnostics);
+  assert.equal(rejected.close.code, 1, diagnostics);
+  assert(rejected.stderr.includes(`incompatible with dsh ${sdk}`), diagnostics);
+  assert(rejected.stderr.includes(`"engines.dsh":"${incompatible}"`), diagnostics);
+  const profile = JSON.parse(await readFile(join(home, 'profiles', 'web', 'package.json'), 'utf8'));
+  assert(!profile.dependencies?.[manifest.name]);
+  assert(!profile.dsh.profile.bundles.includes(manifest.name));
+});
+
+test('public CLI add/remove fully exits in an isolated Web profile', { timeout: 30000 }, async t => {
+  const { home, cwd, env, packAndAdd } = await cliFixture(t);
+  const add = await packAndAdd(workspace);
+  assertCommandClosed(add, 'public plugin add');
+  const profilePath = join(home, 'profiles', 'web', 'package.json');
+  const installed = JSON.parse(await readFile(profilePath, 'utf8'));
+  assert(installed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
+
+  const remove = await runObservedCli(process.execPath, [cli, 'plugin', '--profile', 'web', 'remove', '@takboo/dsh-session-bin',
+    `--store-dir=${store}`, `--cache-dir=${cache}`], { cwd, env });
+  assertCommandClosed(remove, 'public plugin remove');
+  const removed = JSON.parse(await readFile(profilePath, 'utf8'));
+  assert(!removed.dsh.profile.bundles.includes('@takboo/dsh-session-bin'));
 });

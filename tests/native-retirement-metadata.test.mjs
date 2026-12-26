@@ -1,3 +1,4 @@
+import { checkpointSession } from '../scripts/gui-fixture.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
@@ -7,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { createScratch, openFixture, workspaceRoot } from './helpers/fixture.mjs';
+import { createScratch, openFixture, prepareSession, workspaceRoot } from './helpers/fixture.mjs';
 import { latch } from './helpers/retirement-owner.mjs';
 
 const require = createRequire(import.meta.url);
@@ -66,7 +67,7 @@ async function fixture({ cache = false, query = false, realAdmission = false, qu
   const root = await createScratch('native-metadata-');
   const f = await openFixture(root, { seed: true, plugin: false });
   try {
-    if (cache || controller) await f.mount(Projection);
+    if (cache || controller || query) await f.mount(Projection);
     if (cache) await f.mount(Cache, { writeEveryEvents: 16, writeIntervalMs: 1000 });
     if (query) await f.mount(Query, { path: queryPath ?? join(root, 'query.sqlite'), openAt: queryOpenAt });
     await f.ctx.workspaceRegistry.archiveSession(SessionId('quiet'));
@@ -111,9 +112,7 @@ test('every platform refuses the retained whole-unit source that can bootstrap t
   const f = await fixture({ cache: true });
   try {
     const cache = f.ctx.get('sessionProjectionCache');
-    const handle = await f.ctx.sessionPersistence.open(SessionId('quiet'), 'read');
-    try { const log = await handle.read(); cache.coldSnapshot(handle.header, handle.inheritedEventCount, log.events); }
-    finally { await handle.close(); }
+    await checkpointSession(f.ctx, SessionId('quiet'));
     const table = cache.requireTable(); await table.host.enqueue(async () => undefined);
     const payload = structuredClone(table.get('quiet')); assert(payload);
     const document = join(table.host.unit.tableDir('sessions'), 'quiet.json');
@@ -146,29 +145,31 @@ test('native metadata convergence removes only frozen target membership/global/i
     assert(!workspace.sessionIds.includes('quiet')); assert(workspace.sessionIds.includes('sibling'));
     assert.equal(workspace.title, 'title changed after preparation');
     assert.deepEqual([...f.ctx.workspaceRegistry.archivedSessionIds], ['sibling']);
-    for (const field of ['headers', 'sessionPaths', 'invalidSessionPaths']) assert(!f.ctx.workspaceRegistry[field].has('quiet'));
+    assert(!f.ctx.workspaceRegistry.headers.has('quiet'));
     assert.equal(await f.adapter.converge(snapshot, expected, request), true, 'same saved snapshot recovery is idempotent');
     await assert.rejects(async () => f.ctx.workspaceRegistry.unarchiveSession(SessionId('quiet')), /fenced/);
-    assert.throws(() => f.ctx.sessions.prepare(SessionId('quiet')), /fenced/);
+    assert.throws(() => prepareSession(f.ctx.sessions, SessionId('quiet')), /fenced/);
   } finally { await f.close(); }
 });
 
-test('rc.1 missing-workdir candidates keep sibling membership while erasure clears every target path index', async () => {
+test('workspace convergence refuses a changed default environment or an unindexed sibling', async () => {
   const f = await fixture();
   try {
     const registry = f.ctx.workspaceRegistry;
-    for (const id of ['quiet', 'sibling']) {
-      registry.sessionPaths.delete(id);
-      registry.missingSessionPaths.add(id);
-    }
     const snapshot = await f.adapter.capture('quiet');
     const workspace = registry.list()[0];
+    const [{ workspaceId, record }] = snapshot.workspaces;
+    assert.equal(workspaceId, workspace.id);
+    assert.equal(record.defaultEnvironmentId, registry.requireTable().get(workspaceId).defaultEnvironmentId);
+    assert(!('path' in record));
     retire(f);
-    assert.equal(await f.adapter.converge(snapshot, expected, request), true);
-    assert(!workspace.sessionIds.includes('quiet'));
-    assert(workspace.sessionIds.includes('sibling'));
-    assert(!registry.missingSessionPaths.has('quiet'));
-    assert(registry.missingSessionPaths.has('sibling'));
+    const changed = structuredClone(snapshot);
+    changed.workspaces[0].record.defaultEnvironmentId = 'other-environment';
+    assert.equal(await f.adapter.converge(changed, expected, request), false);
+    registry.headers.delete('sibling');
+    assert.equal(await f.adapter.converge(snapshot, expected, request), false);
+    assert.deepEqual(registry.requireTable().get(workspaceId).sessionIds, record.sessionIds);
+    assert(registry.archivedSessionIds.includes('quiet'));
   } finally { await f.close(); }
 });
 
@@ -188,9 +189,9 @@ test('capture refuses live, activity, and unrelated filtered Workspace candidate
   try {
     f.state.activity.set('quiet', ['turn']); await assert.rejects(f.adapter.capture('quiet'), error => error.code === 'native/session-active');
     f.state.activity.delete('quiet');
-    const live = f.ctx.sessions.prepare(SessionId('quiet')); const detach = f.ctx.sessions.enter(live);
+    const live = prepareSession(f.ctx.sessions, SessionId('quiet')); const detach = f.ctx.sessions.enter(live);
     await assert.rejects(f.adapter.capture('quiet'), error => error.code === 'native/session-live'); detach();
-    const registry = f.ctx.workspaceRegistry; registry.sessionPaths.delete('sibling');
+    const registry = f.ctx.workspaceRegistry; registry.headers.delete('sibling');
     await assert.rejects(f.adapter.capture('quiet'), error => error.code === 'native/workspace-pruning-required');
     assert(registry.requireTable().entries().next().value[1].sessionIds.includes('quiet'));
   } finally { await f.close(); }
@@ -201,9 +202,7 @@ test('projection cache private put gate covers cold write-back and target row de
   try {
     const cache = f.ctx.get('sessionProjectionCache');
     for (const id of ['quiet', 'sibling']) {
-      const handle = await f.ctx.sessionPersistence.open(SessionId(id), 'read');
-      try { const log = await handle.read(); cache.coldSnapshot(handle.header, handle.inheritedEventCount, log.events); }
-      finally { await handle.close(); }
+      await checkpointSession(f.ctx, SessionId(id));
       await f.a.drain(id);
     }
     const snapshot = await f.adapter.capture('quiet'); assert(snapshot.cache.present);
@@ -213,7 +212,7 @@ test('projection cache private put gate covers cold write-back and target row de
     assert.equal(await f.adapter.converge(snapshot, expected, request), true);
     assert.equal(cache.requireTable().get('quiet'), undefined);
     assert.deepEqual(cache.requireTable().get('sibling'), sibling);
-    assert.throws(() => cache.coldSnapshot({ id: 'quiet' }, 0, []), /fenced/);
+    assert.throws(() => cache.checkpointRowsForHeader({ id: 'quiet' }), /fenced/);
   } finally { await f.close(); }
 });
 
@@ -243,7 +242,12 @@ test('a captured native query inspection cannot read a fenced prepared session',
   let inspect;
   const f = await fixture({ query: true, beforeInstall: ({ ctx }) => {
     const query = ctx.get('sessionQuery');
-    inspect = query.inspectSession.bind(query);
+    const observe = query.observeSession.bind(query);
+    inspect = async (id, read) => {
+      const observation = await observe(id);
+      try { return read(observation.header); }
+      finally { observation[Symbol.dispose](); }
+    };
   } });
   try {
     assert.equal(await inspect(SessionId('quiet'), session => session.id), 'quiet');
@@ -258,20 +262,20 @@ test('cache row scope drift returns known pending instead of deleting a newly pu
   const f = await fixture({ cache: true });
   try {
     const snapshot = await f.adapter.capture('quiet'); assert.equal(snapshot.cache.present, false);
-    const cache = f.ctx.get('sessionProjectionCache'); const handle = await f.ctx.sessionPersistence.open(SessionId('quiet'), 'read');
-    try { const log = await handle.read(); cache.coldSnapshot(handle.header, handle.inheritedEventCount, log.events); }
-    finally { await handle.close(); }
+    await checkpointSession(f.ctx, SessionId('quiet'));
     await f.a.drain('quiet'); retire(f);
     assert.equal(await f.adapter.converge(snapshot, expected, request), false);
-    assert(cache.requireTable().get('quiet')); assert(f.ctx.workspaceRegistry.archivedSessionIds.includes('quiet'));
+    assert(f.ctx.sessionProjectionCache.requireTable().get('quiet')); assert(f.ctx.workspaceRegistry.archivedSessionIds.includes('quiet'));
   } finally { await f.close(); }
 });
 
-test('instance guard preserves the original Cordis caller fiber lifetime for SessionStore.create', async () => {
+test('instance guard preserves the Cordis caller lifetime for an entered session', async () => {
   const f = await fixture();
   try {
     const fiber = await f.mount({ name: 'native-metadata-caller-scope', inject: ['sessions'], apply(ctx) {
-      ctx.sessions.create(SessionId('scoped-metadata-session'));
+      const session = prepareSession(ctx.sessions, SessionId('scoped-metadata-session'));
+      ctx.effect(() => ctx.sessions.enter(session));
+      ctx.sessions.announce(session);
     } });
     assert(f.ctx.sessions.get(SessionId('scoped-metadata-session')));
     await fiber.dispose();
@@ -350,8 +354,8 @@ test('projection cache deletion observers cannot inherit native maintenance perm
     const off = f.ctx.on('domain/changed', change => {
       if (change.domain !== 'session_projcache' || change.table !== 'sessions' || change.key !== 'quiet' || change.operation !== 'deleted') return;
       observed = true;
-      assert.throws(() => f.ctx.sessions.prepare(SessionId('quiet')), /fenced/);
-      delayed = Promise.resolve().then(() => assert.throws(() => f.ctx.sessions.prepare(SessionId('quiet')), /fenced/));
+      assert.throws(() => prepareSession(f.ctx.sessions, SessionId('quiet')), /fenced/);
+      delayed = Promise.resolve().then(() => assert.throws(() => prepareSession(f.ctx.sessions, SessionId('quiet')), /fenced/));
     });
     retire(f); assert.equal(await f.adapter.converge(snapshot, expected, request), true);
     await delayed; off(); assert.equal(observed, true);
@@ -364,8 +368,8 @@ test('ordinary domain observers cannot synchronously or later reuse native maint
     const snapshot = await f.adapter.capture('quiet');
     const off = f.ctx.on('domain/changed', change => {
       if (change.domain !== 'workspace' || change.table !== '' || change.value.archivedSessionIds.includes('quiet')) return;
-      assert.throws(() => f.ctx.sessions.prepare(SessionId('quiet')), /fenced/);
-      delayed = gate.pause().then(() => { assert.throws(() => f.ctx.sessions.prepare(SessionId('quiet')), /fenced/); });
+      assert.throws(() => prepareSession(f.ctx.sessions, SessionId('quiet')), /fenced/);
+      delayed = gate.pause().then(() => { assert.throws(() => prepareSession(f.ctx.sessions, SessionId('quiet')), /fenced/); });
     });
     retire(f); assert.equal(await f.adapter.converge(snapshot, expected, request), true);
     await gate.entered; gate.release(); await delayed; off();
@@ -380,8 +384,8 @@ test('trusted forceRestore revokes old method aliases while the replacement reta
     const next = await NativeMetadataAdapter.open(f.ctx, f.a); assert(next); const off = await next.install();
     try {
       assert.throws(() => oldPrepare.call(f.ctx.sessions, SessionId('sibling')), error => error.code === 'native/stale-reference');
-      assert.throws(() => f.ctx.sessions.prepare(SessionId('quiet')), /fenced/);
-      assert(f.ctx.sessions.prepare(SessionId('fresh-after-takeover')));
+      assert.throws(() => prepareSession(f.ctx.sessions, SessionId('quiet')), /fenced/);
+      assert(prepareSession(f.ctx.sessions, SessionId('fresh-after-takeover')));
     } finally { await off(); next.forceRestore(); }
   } finally { await f.close(); }
 });
@@ -422,11 +426,12 @@ test('Workspace header lookup and index writes keep their complete accepted read
   const f = await fixture({ realAdmission: true }); let release;
   try {
     const registry = f.ctx.workspaceRegistry; const header = registry.headers.get('quiet');
-    const indexing = registry.indexHeader(header);
+    registry.indexHeaders([header]);
     const lookup = registry.readSessionHeader(SessionId('quiet'));
     const acquisition = f.a.acquire('quiet');
-    await indexing; assert.equal((await lookup).id, 'quiet'); release = await acquisition;
-    assert(registry.sessionPaths.has('quiet'));
+    assert.equal((await lookup).id, 'quiet'); release = await acquisition;
+    assert.throws(() => registry.indexHeaders([header]), /reserved for retirement/);
+    assert(registry.headers.has('quiet'));
   } finally { release?.(); await f.close(); }
 });
 
@@ -452,6 +457,7 @@ test('disabled query with a durable index path remains unqualified', async () =>
   const root = await createScratch('native-metadata-disabled-durable-');
   const f = await openFixture(root, { seed: true, plugin: false });
   try {
+    await f.mount(Projection);
     await f.mount(Query, { path: join(root, 'possibly-historical-index.sqlite'), openAt: 'never' });
     assert.equal(await NativeMetadataAdapter.open(f.ctx, admission()), undefined);
   } finally { await f.close(); }
@@ -482,7 +488,7 @@ test('metadata close restores ordinary instance methods but leaves durable retir
   const f = await fixture();
   const snapshot = await f.adapter.capture('quiet'); const sessions = f.ctx.sessions; retire(f);
   await f.adapter.converge(snapshot, expected, request); await f.close();
-  assert.throws(() => sessions.prepare(SessionId('quiet')), /retired/);
+  assert.throws(() => prepareSession(sessions, SessionId('quiet')), /retired/);
 });
 
 
@@ -498,7 +504,7 @@ function installControlledApi(ctx) {
     get: id => handles.get(id)?.agent,
     async resume({ resumeSessionId: id }) {
       const raw = await ctx.sessionPersistence.open(SessionId(id), 'write');
-      const session = ctx.sessions.prepare(SessionId(id), { meta: structuredClone(raw.header) });
+      const session = prepareSession(ctx.sessions, SessionId(id), structuredClone(raw.header));
       const detach = ctx.sessions.enter(session);
       const handle = { agent: new ReactLoopAgent(session), async dispose() {
         disposed.push(id); await raw.close(); detach(); handles.delete(id);

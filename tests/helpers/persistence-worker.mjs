@@ -3,7 +3,8 @@ import { realpath } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Context } from '@deepseek-ai/cordis';
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import { SessionStore } from '@deepseek-ai/dsh-session-store';
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence';
 import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 

@@ -33,8 +33,9 @@ export async function archiveSession(page, id, ui) {
 }
 export async function panel(page, ui) {
   const search = textbox(page, ui.search);
-  await button(page, ui.panel).waitFor({ state: 'visible' });
-  if (!await search.isVisible()) await button(page, ui.panel).click();
+  const navigation = page.getByRole('navigation', { name: ui.globalPanels, exact: true });
+  await button(navigation, ui.panel).waitFor({ state: 'visible' });
+  if (!await search.isVisible()) await button(navigation, ui.panel).click();
   await search.waitFor({ state: 'visible' });
   return page.getByRole('region', { name: ui.panel, exact: true });
 }

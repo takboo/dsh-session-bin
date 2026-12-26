@@ -7,14 +7,14 @@ import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { openNativeDeletionFixture } from './helpers/native-deletion-fixture.mjs';
 import { NativeJsonlFiles } from '../dist/index.js';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import { buildSessionHeader, SessionId } from '@deepseek-ai/dsh-session';
 import { createScratch, openFixture, transcript } from './helpers/fixture.mjs';
 import { sessionBinPlugin, retainedLockEntries, assertCrashExit } from './helpers/platform-fixture.mjs';
 
 async function legacyFixture(compression, { permanentDeletion = true } = {}) {
   const root = await createScratch('legacy-lock-');
   const f = await openFixture(root, { plugin: false, compression });
-  const header = f.ctx.sessions.prepare(SessionId('historical'), { meta: { createdAt: 123 } }).header;
+  const header = buildSessionHeader(SessionId('historical'), { createdAt: 123 });
   const directory = join(root, 'logs', '_no-cwd', 'historical');
   await mkdir(directory, { recursive: true });
   // An independently written V0 artifact: no writer-open, migration or lock.
@@ -24,7 +24,7 @@ async function legacyFixture(compression, { permanentDeletion = true } = {}) {
   const filename = `session.jsonl${compression === 'zstd' ? '.zstd' : ''}`;
   await writeFile(join(directory, filename), compression === 'zstd' ? zstdCompressSync(bytes) : bytes);
   await f.ctx.workspaceRegistry.archiveSession(SessionId('historical'));
-  await f.mount(sessionBinPlugin(root), { coordinationDirectory: join(root, 'coordination'), permanentDeletion });
+  await f.mount(sessionBinPlugin(root, { candidateSdk: true }), { coordinationDirectory: join(root, 'coordination'), permanentDeletion });
   return { ...f, service: f.ctx.get('sessionBin'), directory, filename, root };
 }
 
@@ -75,7 +75,7 @@ test('a previously bound legacy target never recreates a missing lock, including
     const blocked = await f.service.preparePurge({ sessionId: 'historical' });
     assert(blocked.blockers.some(row => row.code === 'jsonl/lock-missing'));
     await f.close();
-    f = await openFixture(root, { plugin: true, legacy: false });
+    f = await openFixture(root, { plugin: true, legacy: false, candidateSdk: true });
     const reopened = await f.ctx.get('sessionBin').preparePurge({ sessionId: 'historical' });
     assert(reopened.blockers.some(row => row.code === 'jsonl/lock-missing'));
     assert.deepEqual(await readdir(directory), ['session.jsonl']);
@@ -178,7 +178,7 @@ test('unknown I/O after lock creation pauses deletion, preserves logs and recove
     assert.deepEqual(await readFile(path), bytes);
     const lock = await lstat(join(directory, 'session.lock'), { bigint: true });
     await f.close();
-    f = await openFixture(root, { plugin: true, legacy: false });
+    f = await openFixture(root, { plugin: true, legacy: false, candidateSdk: true });
     const service = f.ctx.get('sessionBin');
     const plan = await service.preparePurge({ sessionId: 'historical' });
     assert.deepEqual(plan.blockers, []);
@@ -201,7 +201,7 @@ test('process death after legacy lock creation preserves the inode and requires 
     assert.equal(timedOut, false, stderr);
     assertCrashExit(root, 'legacy-lock-created', code, signal, stderr);
     const lock = await lstat(join(directory, 'session.lock'), { bigint: true });
-    f = await openFixture(root, { plugin: true, legacy: false, compression: 'zstd' });
+    f = await openFixture(root, { plugin: true, legacy: false, candidateSdk: true, compression: 'zstd' });
     const service = f.ctx.get('sessionBin');
     await service.list(); await service.reconcilePurge();
     assert.deepEqual(await readFile(join(directory, filename)), bytes);

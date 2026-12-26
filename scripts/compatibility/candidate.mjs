@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
-export async function candidateOverlay({ workspace, baseline, targetVersion, output }) {
+export async function candidateOverlay({ workspace, targetVersion, output }) {
   const path = join(workspace, 'src/host/native-retirement-sdk.ts');
   let source = await readFile(path, 'utf8');
   const sourcesMatch = /export const nativeRetirementSdkSources = (\{[\s\S]*?\n\}) as const;/.exec(source);
@@ -12,7 +12,16 @@ export async function candidateOverlay({ workspace, baseline, targetVersion, out
   const inventory = JSON.parse(sourcesMatch[1]);
   const rootRequire = createRequire(join(workspace, 'package.json'));
   const hostRequire = createRequire(rootRequire.resolve('@deepseek-ai/dsh/package.json'));
-  const resolvePackage = name => { try { return rootRequire.resolve(`@deepseek-ai/${name}/package.json`); } catch { return hostRequire.resolve(`@deepseek-ai/${name}/package.json`); } };
+  const runtimeRequire = createRequire(hostRequire.resolve('@deepseek-ai/dsh-base/package.json'));
+  function resolvePackage(name) {
+    const request = `@deepseek-ai/${name}/package.json`;
+    try { return rootRequire.resolve(request); }
+    catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND') throw error;
+      return runtimeRequire.resolve(request);
+    }
+  }
+  const pinnedSdk = inventory['dsh-session'].version;
   const audit = [];
   for (const [name, expected] of Object.entries(inventory)) {
     const packagePath = resolvePackage(name);
@@ -25,7 +34,6 @@ export async function candidateOverlay({ workspace, baseline, targetVersion, out
     }
     expected.version = metadata.version;
   }
-  const runtimeRequire = createRequire(hostRequire.resolve('@deepseek-ai/dsh-base/package.json'));
   for (const name of ['dsh-agent', 'dsh-agent-loop']) {
     const packagePath = runtimeRequire.resolve(`@deepseek-ai/${name}/package.json`);
     assert.equal(JSON.parse(await readFile(packagePath, 'utf8')).version, targetVersion);
@@ -36,12 +44,16 @@ export async function candidateOverlay({ workspace, baseline, targetVersion, out
     source = source.replace(pattern, `'${name}': '${actual}'`);
   }
   source = source.replace(sourcesMatch[1], JSON.stringify(inventory, null, 2));
-  source = source.replaceAll(`'${baseline.engines.dsh}'`, `'${targetVersion}'`);
+  source = source.replaceAll(`'${pinnedSdk}'`, `'${targetVersion}'`);
+  // Production qualification can lag the engine. Change only the scratch copy.
+  const productionPin = /^const productionSdkVersion = '[^']+';$/m;
+  assert(productionPin.test(source), 'Unknown production SDK pin');
+  source = source.replace(productionPin, `const productionSdkVersion = '${targetVersion}';`);
   await writeFile(path, source);
   const jsonlPath = join(workspace, 'src/host/native-jsonl-files.ts');
   const jsonl = await readFile(jsonlPath, 'utf8');
-  assert(jsonl.includes(`version !== '${baseline.engines.dsh}'`));
-  await writeFile(jsonlPath, jsonl.replace(`version !== '${baseline.engines.dsh}'`, `version !== '${targetVersion}'`));
+  assert(jsonl.includes(`version !== '${pinnedSdk}'`));
+  await writeFile(jsonlPath, jsonl.replace(`version !== '${pinnedSdk}'`, `version !== '${targetVersion}'`));
   // This marker affects reports only. No production API/environment bypass is added.
   await writeFile(join(workspace, '.compatibility-candidate.json'), JSON.stringify({ version: targetVersion, audit }));
   await writeFile(join(output, 'sdk-audit.json'), JSON.stringify(audit, null, 2));
